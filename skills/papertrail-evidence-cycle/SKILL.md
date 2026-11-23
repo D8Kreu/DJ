@@ -37,6 +37,7 @@ description: 논문 원고에 넣을 근거 한 건을 검색 → Zotero 수집 
 ## 자주 쓰는 변형
 
 - **투고 전 전체 점검**: `pt_claim_verify(claim_id="all")` → `pt_ref_verify(manuscript="…")` → `pt_manuscript_audit(path)` → `pt_journal_check(path)` → `pt_claim_list(only_problems=true)`. 결과를 "반드시 고칠 것 / 확인할 것 / 참고"로 묶어 보고한다.
+- **투고본 반영 확인**: 최종 파일에 `pt_manuscript_audit(path, manuscript=…)`을 돌리면 주장마다 반영됨 · 문장 바뀜 · 반영 안 됨이 나온다. "문장 바뀜"은 고친 문장이 여전히 근거와 맞는지 사용자와 함께 확인하고, "반영 안 됨"은 그 문헌을 참고문헌에서도 뺄지 묻는다. 판정을 좋게 만들려고 주장의 문장을 원고에 맞춰 고쳐 등록하지 않는다.
 - **참고문헌 만들기**: `pt_references(citekeys=[…])`로 투고 학술지 형식의 목록을 받는다. 번호식 학술지는 citekey를 본문에서 처음 인용하는 순서대로 준다. `style`에 CSL 스타일 ID(`ieee`, `apa`, `nature` 등)를 주면 그 형식으로 나온다.
 - **새 학술지에 투고**: 그 학술지의 투고 규정을 찾아 읽고, 규정에서 확인한 항목만 `pt_journal_profile(action="save", name=…, settings=…)`로 저장한다. 확인하지 못한 한도를 추측해 넣지 않는다. 저장한 뒤 `pt_journal_check(path, journal=…)`로 점검한다. Zotero 서지가 비어 있다고 나온 항목은 Zotero에서 채운 뒤 다시 실행한다.
 - **주간 정리**: `pt_weekly_log(export_docx=true)`.

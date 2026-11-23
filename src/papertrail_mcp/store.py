@@ -98,6 +98,13 @@ class Ledger:
 # ---------- 검증 등급 ----------
 EXT_ICON = {"pass": "✅", "warn": "⚠️", "fail": "❌"}
 REF_KO = {"ok": "확인됨", "warn": "확인 필요", "fail": "문제 있음", "unknown": "등록 안 됨"}
+REFL_KO = {"reflected": "반영됨", "changed": "문장 바뀜", "absent": "반영 안 됨"}
+REFL_ICON = {"reflected": "✅", "changed": "⚠️", "absent": "❌"}
+
+
+def reflection_label(claim: dict) -> str:
+    r = claim.get("reflection")
+    return f"{REFL_ICON[r['status']]} {REFL_KO[r['status']]}" if r else "미확인"
 
 
 def claim_grade(led: "Ledger", claim: dict) -> tuple[str, str]:
@@ -438,6 +445,7 @@ def write_claim_note(cfg: Config, led: Ledger, claim: dict) -> Path:
     fm += [
         f"status: {STATUS_KO.get(ver['status'], ver['status'])}",
         f"grade: {claim_grade(led, claim)[1]}",
+        f"reflected: {REFL_KO[claim['reflection']['status']] if claim.get('reflection') else '미확인'}",
         f"checks: {len(claim_layers(led, claim))}",
         f"verified_at: {ystr(ver.get('at', ''))}",
         f"created: {claim['created'][:10]}",
@@ -470,6 +478,13 @@ def write_claim_note(cfg: Config, led: Ledger, claim: dict) -> Path:
         body.append("- **관련 개념**: " + " · ".join(f"[[{c}]]" for c in claim["concepts"]))
     if run and run.get("note"):
         body.append(f"- **등록한 실행**: [[{Path(run['note']).stem}]]")
+    if r := claim.get("reflection"):
+        where = f" · {r['section']}" if r.get("section") else ""
+        body.append(f"- **투고본 반영**: {reflection_label(claim)} · `{r.get('file', '')}` ({r.get('at', '')}){where}")
+        if r.get("sentence"):
+            body.append(f"  - 원고에서 찾은 문장: \"{r['sentence']}\"")
+        if r.get("notes"):
+            body.append(f"  - {'; '.join(r['notes'])}")
     icon, grade = claim_grade(led, claim)
     body += ["", f"## 검증 층 · 종합 {icon} {grade}", "| 층 | 도구 | 결과 | 내용 |", "| --- | --- | --- | --- |"]
     body += [f"| {a} | {md_cell(b)} | {c} | {md_cell(d)[:160]} |" for a, b, c, d in claim_layers(led, claim)]
@@ -543,6 +558,20 @@ tags:
 TABLE claim_id AS ID, value AS 값, unit AS 단위, status AS 상태, grade AS 종합, source AS 출처, manuscript AS 원고
 FROM "{d}/Claims"
 WHERE status != "검증됨" OR grade = "충돌"
+SORT claim_id
+```
+
+## 투고본 반영 현황 (pt_manuscript_audit을 돌린 뒤 채워진다)
+```dataview
+TABLE length(rows) AS 건수
+FROM "{d}/Claims"
+GROUP BY reflected AS 반영
+```
+
+```dataview
+TABLE claim_id AS ID, reflected AS 반영, section AS 절, value AS 값, source AS 출처
+FROM "{d}/Claims"
+WHERE reflected = "문장 바뀜" OR reflected = "반영 안 됨"
 SORT claim_id
 ```
 

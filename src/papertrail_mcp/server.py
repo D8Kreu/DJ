@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import jant, jpnt, manuscript as ms, profiles, refcheck, store, styles, verify
+from . import jant, jpnt, manuscript as ms, profiles, refcheck, reflect, store, styles, verify
 from .config import Config, ConfigError, load_config, require_vault
 from .store import STATUS_ICON, STATUS_KO, Ledger
 from .zotero import Zotero, ZoteroError, select_link
@@ -387,6 +387,9 @@ def _verify_claim(cfg: Config, zot: Zotero, claim: dict) -> None:
             else:
                 src["link"] = select_link(item)
                 src["label"] = cite_label(item)
+                src["first"] = (jpnt.surnames(item["data"]) or [""])[0]
+                src["year"] = jpnt.year_of(item["data"])
+                src["doi"] = refcheck.clean_doi(item["data"].get("DOI") or "")
                 lit, _ = store.ensure_lit_note(cfg, item)
                 src["note"] = store.rel(cfg, lit)
                 pdfs = zot.pdf_paths(item)
@@ -524,12 +527,12 @@ def pt_claim_list(
     rows = [c for c in led.claims.values() if (not manuscript or c.get("manuscript") == manuscript.strip()) and (not only_problems or c["verification"]["status"] != "verified" or store.claim_grade(led, c)[1] == "충돌")]
     if not rows:
         return "해당하는 주장이 없습니다."
-    lines = ["| ID | 주장 | 값 | 출처 | 대조 | 종합 (검증 층 수) |", "| --- | --- | --- | --- | --- | --- |"]
+    lines = ["| ID | 주장 | 값 | 출처 | 대조 | 종합 (검증 층 수) | 투고본 |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for c in sorted(rows, key=lambda c: c["id"]):
         s = c["source"]
         src = f"{s.get('label') or s.get('citekey')} {s.get('locator', '')}".strip() if s["kind"] == "literature" else f"{Path(s['file']).name}:{s['column']}"
         v = c["verification"]["status"]
-        lines.append(f"| {c['id']} | {store.md_cell(c['statement'][:70])} | {c.get('value', '')} {c.get('unit', '')} | {store.md_cell(src)} | {STATUS_ICON.get(v, '')} {STATUS_KO.get(v, v)} | {' '.join(store.claim_grade(led, c))} ({len(store.claim_layers(led, c))}) |")
+        lines.append(f"| {c['id']} | {store.md_cell(c['statement'][:70])} | {c.get('value', '')} {c.get('unit', '')} | {store.md_cell(src)} | {STATUS_ICON.get(v, '')} {STATUS_KO.get(v, v)} | {' '.join(store.claim_grade(led, c))} ({len(store.claim_layers(led, c))}) | {store.reflection_label(c)} |")
     return f"주장 {len(rows)}건\n\n" + "\n".join(lines)
 
 
@@ -540,11 +543,14 @@ def pt_claim_list(
 @guarded
 def pt_manuscript_audit(
     path: Annotated[str, Field(description="원고 파일의 절대 경로 (.docx .md .txt .pdf). 한글(.hwp)은 PDF나 docx로 내보낸 파일")],
-    manuscript: Annotated[str, Field(description="근거 장부에서 대조할 원고 이름. 비우면 모든 주장과 대조.")] = "",
+    manuscript: Annotated[str, Field(description="근거 장부의 원고 이름. 주면 그 원고의 주장만 대조하고 주장별 반영 여부를 판정한다. 장부에 원고가 하나뿐이면 비워도 된다.")] = "",
 ) -> str:
-    """원고를 읽어 (1) 근거가 등록되지 않은 수치 (2) 참고문헌에 없는 인용과 인용되지 않은 참고문헌 (3) Zotero에 없는 참고문헌을 찾는다.
+    """원고를 읽어 양방향으로 대조한다. 투고 직전 최종 파일에 돌리면 그 결과가 '워크플로우 결과가 투고본에 반영됨'의 증빙이 된다.
 
-    수치는 소수·단위 붙은 수·천 단위 쉼표 수를 정규식으로 뽑은 '후보'다. 결과는 Obsidian 점검 노트로도 남는다.
+    원고 → 장부: (1) 근거가 등록되지 않은 수치 (2) 참고문헌에 없는 인용과 인용되지 않은 참고문헌 (3) Zotero에 없는 참고문헌.
+    장부 → 원고: (4) 주장마다 반영됨 · 문장 바뀜 · 반영 안 됨을 판정한다. 값이 원고에 있는지, 등록한 문장과 비슷한 문장이 있는지,
+    문헌이 참고문헌에 있고 본문에서 인용되는지를 본다. 판정은 각 주장 노트에도 기록된다.
+    수치 추출과 문장 대조는 정규식·글자 유사도 기반의 어림이다. 결과는 Obsidian 점검 노트로도 남는다.
     """
     cfg, led, zot = ctx()
     path = cfg.resolve_path(path)
@@ -615,9 +621,35 @@ def pt_manuscript_audit(
     out += [f"- {r['text'][:120]}" for r in not_in_zotero] or ["- 없음"]
     if order_note:
         out += ["", order_note]
+    # 장부 → 원고: 주장별 반영 여부
+    names = {c.get("manuscript") for c in led.claims.values()}
+    scope = manuscript.strip() or (next(iter(names)) if len(names) == 1 else "")
+    refl_counts: dict[str, int] = {}
+    out += ["", "## 주장별 투고본 반영 여부"]
+    if scope:
+        targets = [c for c in led.claims.values() if c.get("manuscript") == scope]
+        results = reflect.reflect(paras, targets)
+        for r in results:
+            c = led.claims[r["id"]]
+            c["reflection"] = {**r, "file": name, "at": store.now()}
+            store.write_claim_note(cfg, led, c)
+            refl_counts[r["status"]] = refl_counts.get(r["status"], 0) + 1
+        led.save()
+        if results:
+            out.append(f"원고 '{scope}'의 주장 {len(results)}건 중 " + ", ".join(f"{reflect.KO[k]} {refl_counts.get(k, 0)}" for k in ("reflected", "changed", "absent")) + f" · 확인한 파일 `{name}`")
+            out += ["", "| 주장 | 반영 | 원고에서 찾은 문장 | 위치 | 비고 |", "| --- | --- | --- | --- | --- |"]
+            for r in results:
+                c = led.claims[r["id"]]
+                link = f"[[{Path(c['note']).stem}]]" if c.get("note") else c["id"]
+                out.append(f"| {link} | {reflect.ICON[r['status']]} {reflect.KO[r['status']]} | {store.md_cell(r['sentence'][:110])} | {store.md_cell(r['section'])} | {store.md_cell('; '.join(r['notes']))} |")
+            out += ["", "> '반영됨'은 등록한 문장이 원고에 있다는 뜻입니다. 많이 풀어 썼거나 다른 언어로 옮긴 문장은 '문장 바뀜'으로 나올 수 있으니 주장 노트의 원고 문장과 직접 대조하세요."]
+        else:
+            out.append(f"원고 '{scope}'로 등록된 주장이 없습니다.")
+    else:
+        out.append("장부에 원고가 여러 개 있습니다. manuscript에 원고 이름을 주면 주장별 반영 여부를 판정합니다: " + ", ".join(sorted(n for n in names if n)))
     out += ["", "> 수치·인용 추출은 정규식 기반 어림 규칙이라 빠지거나 잘못 잡힌 것이 있을 수 있습니다. 최종 확인은 직접 합니다."]
     note = cfg.pt_path / "Audits" / f"{dt.date.today().isoformat()} 원고 점검 - {store.safe_name(Path(path).stem, 60)}.md"
-    fm = f"---\ntype: pt-audit\ndate: {dt.date.today().isoformat()}\nfile: {store.ystr(path)}\nunbacked: {len(unbacked)}\nmissing_refs: {len(missing)}\ntags:\n  - papertrail/audit\n---\n\n"
+    fm = f"---\ntype: pt-audit\ndate: {dt.date.today().isoformat()}\nfile: {store.ystr(path)}\nunbacked: {len(unbacked)}\nmissing_refs: {len(missing)}\nclaims_reflected: {refl_counts.get('reflected', 0)}\nclaims_changed: {refl_counts.get('changed', 0)}\nclaims_absent: {refl_counts.get('absent', 0)}\ntags:\n  - papertrail/audit\n---\n\n"
     store.write_note(note, fm + "\n".join(out))
     return "\n".join(out) + f"\n\n점검 노트: [[{note.stem}]]"
 
@@ -933,6 +965,7 @@ def evidence_cycle(question: str, manuscript: str, section: str = "") -> str:
 def verify_manuscript(path: str, manuscript: str = "") -> str:
     return f"""원고 `{path}`를 투고 전 점검해 주세요.
 1. pt_claim_verify(claim_id='all'{", manuscript='" + manuscript + "'" if manuscript else ""})로 등록된 모든 근거를 다시 대조합니다.
+(pt_manuscript_audit은 주장마다 이 원고에 반영됐는지도 판정합니다. '문장 바뀜'과 '반영 안 됨'은 따로 모아 보여 주세요.)
 2. pt_ref_verify(manuscript=...)로 참고문헌이 실재하는지, 서지가 맞는지, 철회되지 않았는지 확인합니다.
 2-1. pt_manuscript_audit으로 근거 없는 수치와 인용·참고문헌 불일치를 찾습니다.
 3. pt_journal_check로 투고 학술지 규정 위반을 찾습니다.
