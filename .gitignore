@@ -1,0 +1,8 @@
+# 개인 경로·이름이 들어가는 실제 설정 (예시는 papertrail.config.example.json)
+papertrail.config.json
+
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+dist/

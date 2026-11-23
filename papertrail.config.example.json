@@ -1,0 +1,45 @@
+{
+  "_설명": "이 파일을 papertrail.config.json으로 복사한 뒤 자기 환경에 맞게 고칩니다. API 키는 필요 없습니다.",
+  "vault": "C:/Users/me/Documents/MyVault",
+  "pt_dir": "13. PaperTrail",
+  "lit_dirs": [
+    "2. Paper Review/서머리",
+    "3. Zotero"
+  ],
+  "lit_stub_dir": "3. Zotero",
+  "manuscript_dir": "7. Paper Work",
+  "zotero_base": "http://localhost:23119",
+  "stages": [
+    {
+      "id": "search",
+      "label": "검색"
+    },
+    {
+      "id": "collect",
+      "label": "Zotero 수집"
+    },
+    {
+      "id": "note",
+      "label": "Obsidian 정리"
+    },
+    {
+      "id": "output",
+      "label": "산출·검증"
+    }
+  ],
+  "weekly_cap": 10,
+  "student_name": "홍길동",
+  "course_weeks": {
+    "2026-11-23": "12주차"
+  },
+  "log_form_docx": "C:/path/to/주간 사용 일지 서식.docx",
+  "log_export_dir": "C:/path/to/주간일지",
+  "data_roots": {
+    "pod": "C:/research/pod"
+  },
+  "journal_style": "jant",
+  "journal_abbrev": {
+    "Journal of Positioning, Navigation, and Timing": "JPNT",
+    "GPS Solutions": "GPS Solut."
+  }
+}

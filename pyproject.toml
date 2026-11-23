@@ -1,0 +1,29 @@
+[project]
+name = "papertrail-mcp"
+version = "0.1.0"
+description = "논문 원고의 수치·인용 근거를 추적·검증하고, 연구 워크플로우 실행을 기록하는 MCP 서버 (Zotero + Obsidian + 내 결과 CSV)"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "mcp>=2,<3",
+    "httpx>=0.27",
+    "pymupdf>=1.24",
+    "python-docx>=1.1",
+]
+
+[project.scripts]
+papertrail-mcp = "papertrail_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/papertrail_mcp"]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
