@@ -58,7 +58,7 @@ def env(tmp_path, monkeypatch):
     csv.write_text(
         "h_km,sigma_SISRE_max_m,sigma_SISRE_max_prn\n0,0.892490861601365,G15\n500,0.939744929756407,G15\n", encoding="utf-8")
     cfg = tmp_path / "cfg.json"
-    cfg.write_text(json.dumps({"vault": str(vault), "student_name": "테스트"}), encoding="utf-8")
+    cfg.write_text(json.dumps({"vault": str(vault), "student_name": "테스트", "journal": "jant"}), encoding="utf-8")
     monkeypatch.setenv("PAPERTRAIL_CONFIG", str(cfg))
     monkeypatch.delenv("PAPERTRAIL_VAULT", raising=False)
 
@@ -194,6 +194,6 @@ def test_manuscript_audit_and_jpnt_check(env):
     assert "- August 2025" not in out      # 날짜를 인용으로 오인하지 않는다
     assert "- Wang 2022" not in out
 
-    out = s.pt_journal_check(path=str(draft), style="jpnt")
+    out = s.pt_journal_check(path=str(draft), journal="jpnt")
     assert "번호식 인용" in out and "그림 인용 표기" in out and "참고문헌 순서" in out
     assert "AUTHOR CONTRIBUTIONS" in out and "AI 사용 선언" in out

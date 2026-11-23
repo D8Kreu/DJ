@@ -55,11 +55,11 @@ class Ledger:
     def __init__(self, cfg: Config):
         self.cfg = cfg
         self.path = cfg.pt_path / cfg.ledger_dir / "ledger.json"
-        self.data = {"runs": {}, "claims": {}}
+        self.data = {"runs": {}, "claims": {}, "refs": {}}
         if self.path.is_file():
             self.data = json.loads(self.path.read_text(encoding="utf-8"))
-            self.data.setdefault("runs", {})
-            self.data.setdefault("claims", {})
+            for k in ("runs", "claims", "refs"):
+                self.data.setdefault(k, {})
 
     def save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -75,6 +75,11 @@ class Ledger:
     def claims(self) -> dict:
         return self.data["claims"]
 
+    @property
+    def refs(self) -> dict:
+        """citekey -> {"check": 서지 검증 결과, "external": [외부 검증 결과]}"""
+        return self.data["refs"]
+
     def new_run_id(self, day: dt.date) -> str:
         prefix = f"R-{day:%Y%m%d}-"
         n = 1 + max([int(k.rsplit("-", 1)[1]) for k in self.runs if k.startswith(prefix)] or [0])
@@ -88,6 +93,48 @@ class Ledger:
         end = monday + dt.timedelta(days=7)
         out = [r for r in self.runs.values() if monday <= dt.date.fromisoformat(r["date"]) < end]
         return sorted(out, key=lambda r: r["id"])
+
+
+# ---------- 검증 등급 ----------
+EXT_ICON = {"pass": "✅", "warn": "⚠️", "fail": "❌"}
+REF_KO = {"ok": "확인됨", "warn": "확인 필요", "fail": "문제 있음", "unknown": "등록 안 됨"}
+
+
+def claim_grade(led: "Ledger", claim: dict) -> tuple[str, str]:
+    """여러 검증 층을 합친 등급. (기호, 이름)
+
+    충돌: 한 층은 통과했는데 다른 층이 실패 → 사람이 봐야 한다.
+    이중 검증: PaperTrail 대조 + 독립된 외부 검증기 통과.
+    """
+    own = claim["verification"]["status"]
+    ext = claim.get("external") or []
+    ref = (led.refs.get(claim["source"].get("citekey", "")) or {}).get("check") if claim["source"]["kind"] == "literature" else None
+    ref_fail = bool(ref and ref.get("status") == "fail")
+    if own == "verified" and (any(e["verdict"] == "fail" for e in ext) or ref_fail):
+        return "🟠", "충돌"
+    if own == "verified" and any(e["verdict"] == "pass" for e in ext):
+        return "🟢", "이중 검증"
+    if own == "verified":
+        return "✅", "검증됨"
+    return STATUS_ICON.get(own, ""), STATUS_KO.get(own, own)
+
+
+def claim_layers(led: "Ledger", claim: dict) -> list[tuple[str, str, str, str]]:
+    """[(층, 도구, 결과, 내용)]"""
+    ver, src = claim["verification"], claim["source"]
+    first = "원문 대조" if src["kind"] == "literature" else "원자료 대조"
+    rows = [(first, "PaperTrail", f"{STATUS_ICON.get(ver['status'], '')} {STATUS_KO.get(ver['status'], ver['status'])}", (ver.get("detail") or "").split("\n")[0])]
+    if src["kind"] == "literature":
+        chk = (led.refs.get(src.get("citekey", "")) or {}).get("check")
+        if chk:
+            icon = {"ok": "✅", "warn": "⚠️", "fail": "❌", "unknown": "⬜"}.get(chk["status"], "")
+            detail = "; ".join(t for _, t in chk.get("issues", [])[:2]) or "서지 일치"
+            rows.append(("서지 존재·철회", " · ".join(chk.get("sources") or []) or "Crossref · OpenAlex", f"{icon} {REF_KO.get(chk['status'], chk['status'])}", detail))
+        for e in (led.refs.get(src.get("citekey", "")) or {}).get("external", []):
+            rows.append(("문헌 외부 검증", e["checker"], f"{EXT_ICON.get(e['verdict'], '')} {e['verdict']}", e.get("detail", "")))
+    for e in claim.get("external") or []:
+        rows.append(("주장 외부 검증", e["checker"], f"{EXT_ICON.get(e['verdict'], '')} {e['verdict']}", e.get("detail", "")))
+    return rows
 
 
 # ---------- 볼트 ----------
@@ -165,8 +212,8 @@ def ensure_lit_note(cfg: Config, item: dict) -> tuple[Path, bool]:
     authors = [" ".join(x for x in [c.get("firstName", ""), c.get("lastName", "")] if x) or c.get("name", "") for c in d.get("creators", [])]
     venue = d.get("publicationTitle") or d.get("proceedingsTitle") or d.get("publisher") or d.get("institution") or ""
     doi = re.sub(r"^https?://(dx\.)?doi\.org/", "", (d.get("DOI") or "").strip())
-    style = styles.resolve('', cfg.journal_style)
-    ref = styles.format_reference(style, d, cfg.journal_abbrev)
+    kind, sid = styles.resolve(cfg)
+    ref = styles.format_one(cfg, None, item)
     lines = [
         "---",
         "type: pt-lit",
@@ -193,7 +240,7 @@ def ensure_lit_note(cfg: Config, item: dict) -> tuple[Path, bool]:
         f"> - **연도 / 게재처**: {jpnt.year_of(d)} · {venue}",
         f"> - **Zotero**: [항목 열기]({select_link(item)})" + (f" · **DOI**: https://doi.org/{doi}" if doi else ""),
         f"> - **저자·연도**: {jpnt.intext_author(d)} ({jpnt.year_of(d)})",
-        f"> - **참고문헌 ({style.upper()} 형식)**: {ref}",
+        f"> - **참고문헌 ({styles.label(kind, sid)})**: {ref}",
         "",
         "## 이 문헌을 근거로 쓴 주장",
         "```dataview",
@@ -390,6 +437,8 @@ def write_claim_note(cfg: Config, led: Ledger, claim: dict) -> Path:
         fm += [f"source: {ystr(Path(src['file']).name)}", f"data_file: {ystr(src['file'])}"]
     fm += [
         f"status: {STATUS_KO.get(ver['status'], ver['status'])}",
+        f"grade: {claim_grade(led, claim)[1]}",
+        f"checks: {len(claim_layers(led, claim))}",
         f"verified_at: {ystr(ver.get('at', ''))}",
         f"created: {claim['created'][:10]}",
         "tags:",
@@ -421,6 +470,11 @@ def write_claim_note(cfg: Config, led: Ledger, claim: dict) -> Path:
         body.append("- **관련 개념**: " + " · ".join(f"[[{c}]]" for c in claim["concepts"]))
     if run and run.get("note"):
         body.append(f"- **등록한 실행**: [[{Path(run['note']).stem}]]")
+    icon, grade = claim_grade(led, claim)
+    body += ["", f"## 검증 층 · 종합 {icon} {grade}", "| 층 | 도구 | 결과 | 내용 |", "| --- | --- | --- | --- |"]
+    body += [f"| {a} | {md_cell(b)} | {c} | {md_cell(d)[:160]} |" for a, b, c, d in claim_layers(led, claim)]
+    if grade == "충돌":
+        body += ["", "> [!warning] 검증 층끼리 결과가 다릅니다", "> 문장이 원문에 있다는 것과 그 문장이 주장을 뒷받침한다는 것은 다릅니다. 원문을 직접 읽고 판단하세요."]
     write_note(path, "\n".join(fm + body))
     return path
 
@@ -484,17 +538,17 @@ tags:
 
 원고의 수치·인용이 어디서 왔는지(근거 장부)와, 워크플로우를 언제 어떤 목적으로 돌렸는지(실행 기록)를 한곳에서 본다.
 
-## 검증에 실패했거나 아직 확인하지 못한 주장
+## 검증에 실패했거나, 검증 층끼리 결과가 다르거나, 아직 확인하지 못한 주장
 ```dataview
-TABLE claim_id AS ID, value AS 값, unit AS 단위, status AS 상태, source AS 출처, manuscript AS 원고
+TABLE claim_id AS ID, value AS 값, unit AS 단위, status AS 상태, grade AS 종합, source AS 출처, manuscript AS 원고
 FROM "{d}/Claims"
-WHERE status != "검증됨"
+WHERE status != "검증됨" OR grade = "충돌"
 SORT claim_id
 ```
 
 ## 전체 근거 장부
 ```dataview
-TABLE claim_id AS ID, section AS 절, value AS 값, unit AS 단위, status AS 상태, source AS 출처
+TABLE claim_id AS ID, section AS 절, value AS 값, unit AS 단위, grade AS 종합, checks AS 검증층, source AS 출처
 FROM "{d}/Claims"
 SORT claim_id
 ```

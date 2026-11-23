@@ -37,7 +37,7 @@
   "data_roots": {
     "pod": "C:/research/pod"
   },
-  "journal_style": "jant",
+  "journal": "generic",
   "journal_abbrev": {
     "Journal of Positioning, Navigation, and Timing": "JPNT",
     "GPS Solutions": "GPS Solut."

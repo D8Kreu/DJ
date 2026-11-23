@@ -1,16 +1,17 @@
 # PaperTrail MCP
 
-논문 원고에 들어간 수치와 인용이 **어디서 왔는지 기록하고, 원문·원자료와 다시 대조하는** MCP 서버입니다. 연구 워크플로우를 돌릴 때마다 단계별 산출물을 남겨 실행 기록(주간 일지)도 만들어 줍니다.
+논문 원고에 들어간 수치와 인용이 **어디서 왔는지 기록하고, 원문·원자료와 다시 대조하는** MCP 서버입니다. 다른 검증 도구의 결과까지 한 장부에 모아 주장마다 검증 등급을 매기고, 연구 워크플로우를 돌릴 때마다 단계별 산출물을 남겨 실행 기록(주간 일지)도 만듭니다. 특정 학술지에 묶여 있지 않습니다.
 
-Semantic Scholar · OpenAlex · Zotero · Obsidian MCP는 검색, 저장, 노트 작성을 맡습니다. PaperTrail은 그 도구들이 하지 않는 세 가지만 맡습니다.
+Semantic Scholar · OpenAlex · Zotero · Obsidian MCP는 검색, 저장, 노트 작성을 맡습니다. PaperTrail은 그 도구들이 하지 않는 네 가지를 맡습니다.
 
 | 빈자리 | PaperTrail이 하는 일 |
 |---|---|
-| AI가 요약한 수치가 원문과 다를 수 있다 | 주장마다 출처(문헌의 쪽·표, 또는 내 결과 CSV의 행·열)를 등록하고 PDF·CSV와 기계적으로 대조 |
+| AI가 요약한 수치가 원문과 다를 수 있다 | 주장마다 출처(문헌의 쪽·표, 또는 내 결과 CSV·엑셀의 행·열)를 등록하고 PDF·결과 파일과 기계적으로 대조 |
+| 검증 도구가 흩어져 있고 결과가 남지 않는다 | 서지 검증(Crossref · OpenAlex)과 다른 검증 MCP의 판정을 주장 노트에 층으로 쌓고, 층끼리 결과가 다르면 "충돌"로 표시 |
 | 워크플로우를 실제로 얼마나 썼는지 남지 않는다 | 실행마다 단계별 산출물을 기록하고, 산출물이 실제로 있는지 확인한 뒤 일지 한 줄 생성 |
-| 투고 규정을 일일이 손으로 맞춘다 | Zotero 서지 → 투고 학술지 형식(JANT · JPNT) 참고문헌 변환, 원고의 규정 위반 점검 |
+| 투고 규정을 일일이 손으로 맞춘다 | 학술지 규정을 프로필(JSON)로 적어 두면 같은 엔진이 점검. 참고문헌은 Zotero의 CSL 스타일 1만여 개 중 무엇으로든 생성 |
 
-API 키가 필요 없습니다. Zotero는 로컬 API로 읽기만 하고, Obsidian은 볼트 폴더에 노트를 직접 씁니다.
+API 키가 필요 없습니다. Zotero는 로컬 API로 읽기만 하고, Obsidian은 볼트 폴더에 노트를 직접 씁니다. 인터넷으로 나가는 것은 서지 검증(`pt_ref_verify`)이 Crossref와 OpenAlex에 보내는 DOI와 논문 제목뿐이고, 원고 내용과 결과 파일은 밖으로 나가지 않습니다.
 
 ## 워크플로우 (이 한 바퀴가 "1회")
 
@@ -67,7 +68,7 @@ claude mcp add papertrail --env PAPERTRAIL_VAULT=C:/Users/me/Documents/MyVault -
 | 환경 변수 | 뜻 | 예 |
 |---|---|---|
 | `PAPERTRAIL_VAULT` | Obsidian 볼트 폴더 (필수) | `D:/Obsidian/MyVault` |
-| `PAPERTRAIL_JOURNAL_STYLE` | 투고 학술지 스타일 | `jant` (기본), `jpnt` |
+| `PAPERTRAIL_JOURNAL` | 투고 학술지 프로필 | `generic` (기본), `jant`, `jpnt`, 직접 만든 이름 |
 | `PAPERTRAIL_DATA_ROOTS` | 결과 폴더 별칭. `이름=경로`를 `;`로 구분 | `pod=C:/research/pod;sim=D:/sim` |
 | `PAPERTRAIL_DIR` | 볼트 안에서 PaperTrail이 쓰는 폴더 | `13. PaperTrail` (기본) |
 | `PAPERTRAIL_STUDENT_NAME`, `PAPERTRAIL_LOG_FORM`, `PAPERTRAIL_LOG_DIR` | 주간 일지 docx 내보내기용 이름, 서식 파일, 저장 폴더 | |
@@ -89,7 +90,7 @@ claude mcp add papertrail --env PAPERTRAIL_VAULT=C:/Users/me/Documents/MyVault -
 | `data_roots` | 결과 폴더 별칭 `{"pod": "C:/research/pod"}` | 비어 있음 |
 | `ledger_dir` | 기록 장부 폴더 이름 | `.papertrail` |
 | `log_form_docx`, `log_export_dir`, `student_name`, `course_weeks` | 주간 일지 docx 내보내기용 | 비어 있음 |
-| `journal_style` | 투고 대상 학술지. `jant` 또는 `jpnt` | `jant` |
+| `journal` | 투고 학술지 프로필. `generic`, `jant`, `jpnt`, 직접 만든 이름 | `generic` |
 | `journal_abbrev` | 학술지 약어(`jpnt`에서만 사용) | JPNT, GPS Solut. 등 |
 
 ### 방법 2. 저장소를 내려받아 쓰기 (코드를 고칠 때)
@@ -133,25 +134,65 @@ PaperTrail은 서버에 아무것도 저장하지 않습니다. 기록은 모두
 
 | 도구 | 하는 일 | 쓰기 |
 |---|---|---|
-| `pt_status` | 설정, Zotero 연결, 기록 건수, 이번 주 인정 횟수 | 읽기 전용 |
+| `pt_status` | 설정, Zotero 연결, 학술지 프로필, 기록 건수, 이번 주 인정 횟수 | 읽기 전용 |
 | `pt_init_vault` | PaperTrail 폴더와 Dataview 대시보드 생성 | 볼트 |
 | `pt_run_start` | 실행 시작(목적, 원고, 반영 위치) | 볼트 |
 | `pt_run_stage` | 단계 하나와 산출물 기록, 산출물 존재 확인 | 볼트 |
 | `pt_run_finish` | 실행 마무리, 인정 여부 판정, 일지용 한 줄 | 볼트 |
 | `pt_weekly_log` | 주간 표, 인정 횟수, 일지 docx 내보내기 | 볼트·docx |
 | `pt_lit_note` | Zotero 항목의 문헌 노트 찾기/만들기 | 볼트 |
-| `pt_data_lookup` | 결과 CSV에서 값·통계 읽기 | 읽기 전용 |
-| `pt_claim_add` | 주장과 근거 등록 + 즉시 검증 | 볼트 |
+| `pt_data_lookup` | 결과 CSV·엑셀에서 값·통계 읽기 | 읽기 전용 |
+| `pt_claim_add` | 주장과 근거 등록 + 즉시 원문·원자료 대조 | 볼트 |
 | `pt_claim_verify` | 한 건 또는 전체 재검증 | 볼트 |
-| `pt_claim_list` | 근거 장부 목록 | 읽기 전용 |
+| `pt_claim_list` | 근거 장부 목록과 종합 등급 | 읽기 전용 |
+| `pt_ref_verify` | 참고문헌이 실재하는지, 서지가 맞는지, 철회되지 않았는지 확인하고 빠진 서지 찾기 | 볼트, 인터넷(DOI·제목만) |
+| `pt_external_check` | 다른 검증 MCP의 판정을 주장·문헌에 기록해 등급에 반영 | 볼트 |
 | `pt_manuscript_audit` | 근거 없는 수치, 인용·참고문헌 불일치, Zotero 누락 | 볼트(점검 노트) |
-| `pt_journal_check` | 투고 학술지 작성 규정 점검 | 읽기 전용 |
-| `pt_references` | Zotero → 투고 학술지 형식 참고문헌·본문 인용 표기 | 읽기 전용 |
+| `pt_journal_check` | 학술지 프로필에 따른 작성 규정 점검 | 읽기 전용 |
+| `pt_journal_profile` | 학술지 프로필 목록·보기·만들기 | 볼트 |
+| `pt_references` | Zotero → 원하는 학술지 형식의 참고문헌·본문 인용 표기 | 읽기 전용 |
 | `pt_ai_declaration` | 생성형 AI 사용 내역 문구 초안 | 읽기 전용 |
 
-산출물은 `종류:값` 문자열로 적습니다: `zotero:<citekey>`, `note:<노트 이름>`, `file:<절대 경로>`, `claim:<C-001>`, `query:<검색어와 결과 수>`.
+산출물은 `종류:값` 문자열로 적습니다: `zotero:<citekey>`, `note:<노트 이름>`, `file:<절대 경로 또는 별칭:상대경로>`, `claim:<C-001>`, `query:<검색어와 결과 수>`.
 
 MCP 프롬프트 3개도 함께 제공합니다: `evidence_cycle`(워크플로우 1회 수행), `verify_manuscript`(투고 전 점검), `weekly_report`(주간 일지 정리). 같은 내용의 스킬은 [skills/papertrail-evidence-cycle/SKILL.md](skills/papertrail-evidence-cycle/SKILL.md)에 있습니다.
+
+## 검증 층: 다른 검증 도구와 함께 쓰기
+
+"인용이 맞는가"는 한 가지 질문이 아닙니다. 질문마다 잘하는 도구가 다르므로, PaperTrail은 직접 할 수 있는 것은 하고 나머지는 다른 도구의 결과를 받아 한곳에 쌓습니다.
+
+| 층 | 질문 | 누가 하나 | PaperTrail 도구 |
+|---|---|---|---|
+| 1. 서지 | 그 문헌이 실재하는가, 서지가 맞는가, 철회되지 않았는가 | PaperTrail이 Crossref · OpenAlex와 직접 대조. 별도 MCP로는 citecheck, refcheck-mcp | `pt_ref_verify` |
+| 2. 원문 | 인용한 문장·수치가 원문 PDF에 있는가 | PaperTrail (Zotero PDF) | `pt_claim_add`, `pt_claim_verify` |
+| 3. 원자료 | 원고의 수치가 내 결과 파일의 값과 같은가 | PaperTrail (CSV · 엑셀) | `pt_data_lookup`, `pt_claim_add` |
+| 4. 뒷받침 | 그 문장이 정말 내 주장을 뒷받침하는가 | LLM 판정 도구: Starbuck, citefact. 또는 사람이 직접 | `pt_external_check` |
+| 5. 평판 | 그 논문이 이후 연구에서 지지되었는가, 반박되었는가 | Scite (유료 구독) | `pt_external_check` |
+
+2층은 문장이 원문에 **있다**는 것까지만 확인합니다. 그 문장이 주장을 **뒷받침한다**는 것(4층)은 다른 문제입니다. 그래서 `pt_external_check`로 다른 검증기의 판정을 주장에 기록하면, 주장 노트에 층별 결과가 표로 나오고 종합 등급이 정해집니다.
+
+| 종합 등급 | 뜻 |
+|---|---|
+| ✅ 검증됨 | PaperTrail의 원문·원자료 대조를 통과 |
+| 🟢 이중 검증 | 위에 더해, 독립된 검증기(또는 사람의 직접 확인)도 통과 |
+| 🟠 충돌 | PaperTrail 대조는 통과했는데 다른 층이 실패(뒷받침하지 않음, 철회됨, 반박됨). 사람이 원문을 읽어야 함 |
+| ❌ / ⬜ | 대조 실패 또는 아직 검증하지 않음 |
+
+"충돌"이 이 결합으로 새로 가능해진 것입니다. 도구 하나만 쓰면 통과로 끝날 주장을, 서로 다른 질문을 하는 도구를 겹쳐서 걸러 냅니다. Obsidian 대시보드는 충돌 난 주장을 맨 위에 보여 줍니다.
+
+### 함께 쓸 수 있는 검증 MCP
+
+MCP 서버끼리는 서로를 직접 부르지 못합니다. Claude가 검증 MCP를 부르고, 받은 판정을 `pt_external_check(target, checker, verdict, detail)`로 PaperTrail에 넘깁니다. `evidence_cycle` 프롬프트와 스킬에 이 순서가 들어 있습니다.
+
+| 도구 | 층 | 설치 | 비고 |
+|---|---|---|---|
+| [Starbuck](https://glama.ai/mcp/servers/tiagojct/starbuck) | 1, 4 | `"command": "uvx", "args": ["--from", "starbuck", "starbuck-mcp"]` | 참고문헌 존재·철회 확인, LLM으로 주장 뒷받침 판정. docx·LaTeX 지원 |
+| [citecheck](https://arxiv.org/abs/2603.17339) | 1 | 논문과 저장소 참고 | 참고문헌 목록을 Crossref·PubMed·arXiv·Semantic Scholar와 대조하고 고침 |
+| [citefact](https://github.com/hearthresearch/citefact) | 2, 4 | `uvx citefact check manuscript.md ...` (MCP가 아닌 CLI) | 인용문 축자 대조와 LLM 판정. 마크다운·저자-연도 방식 |
+| [Scite](https://www.scite.ai/mcp) | 5 | 원격 서버 `https://api.scite.ai/mcp` | 지지·반박 인용 분류. 유료 구독 필요 |
+| OpenAlex · Semantic Scholar MCP | 1 | 수업에서 설치한 것 | 인용 수, 후속 연구 확인에 사용 가능 |
+
+이 저장소는 위 제3자 서버를 포함하지 않으며, 개발 과정에서 직접 실행해 검증하지도 않았습니다(각 프로젝트의 설명만 확인). 새로 나온 작은 프로젝트들이므로 설치 전에 코드를 확인하고, 알고 있는 진짜·가짜 문헌으로 먼저 시험하세요. 이 도구들이 없어도 1~3층은 PaperTrail만으로 동작하고, 4층은 사람이 원문을 읽고 `checker="직접 확인"`으로 기록할 수 있습니다.
 
 ## 사용 예
 
@@ -171,21 +212,69 @@ Zotero에 첨부된 PDF에서 그 문장을 찾아 쪽 번호와 함께 "검증�
 
 > "/verify_manuscript 로 D:/paper/JANT_draft_v3.docx 점검해 줘."
 
-## 지원하는 학술지 스타일
+## 어느 학술지에나 쓰기
 
-`journal_style` 설정이나 도구의 `style` 인자로 고릅니다.
+학술지마다 다른 것은 두 가지입니다. 참고문헌 형식과 작성 규정. PaperTrail은 둘을 따로 다룹니다.
 
-| | `jant` (기본값) | `jpnt` |
-|---|---|---|
-| 학술지 | 한국항행학회논문지 (Journal of Advanced Navigation Technology) | Journal of Positioning, Navigation, and Timing |
-| 본문 인용 | 번호식 `[1]`, `[2], [4]`, `[2]-[5]`. 처음 인용한 순서대로 번호 | 저자-연도 `(Wang et al. 2022)` |
-| 참고문헌 순서 | 인용 순서, 인용한 것만 | 제1저자 성 알파벳순 |
-| 참고문헌 형식 | `K. Wang, A. El-Mowafy, and C. Rizos, “Title,” Journal, Vol. 26, No. 1, pp. 1-13, Jan. 2022. DOI: https://doi.org/…` | `Wang, K., El-Mowafy, A., & Rizos, C. 2022, Title, Journal, 26, 32. https://doi.org/…` |
-| 저자 수 | 7명까지 모두, 8명 이상은 앞 6명 + … + 마지막 저자 | 5명까지 모두, 6명 이상은 5명 + et al. |
-| 점검 항목 | 국문 요약 1,000자, Abstract 200단어, Key words, 로마 숫자 장 번호, 인용 순서, 영문 참고문헌, 국·영문 캡션 짝, 단위 띄어쓰기 | 필수 절, 저자-연도 인용, Fig./Table/Eq. 표기, 알파벳순, AI 사용 선언 절 |
-| 규정 출처 | koni.or.kr 논문작성요령, 2026년 10월호 게재 논문 | jpnt.org 투고 규정(2025-07-02 개정), 2026년 3월호 게재 논문 |
+### 참고문헌 형식: CSL 스타일 무엇이든
 
-다른 학술지를 추가하려면 `jant.py`처럼 `format_reference`와 `build_reference_list`를 가진 모듈을 만들고 `styles.py`에 등록한 뒤, `manuscript.py`에 점검 함수를 더합니다.
+`pt_references(style="...")`에 CSL 스타일 ID를 주면 Zotero의 처리기가 그 형식으로 만듭니다. [zotero.org/styles](https://www.zotero.org/styles)에 있는 1만여 개가 모두 됩니다. Zotero에 설치되지 않은 스타일은 Zotero가 받아 옵니다.
+
+| 예 | `style` |
+|---|---|
+| IEEE | `ieee` |
+| APA 7판 | `apa` |
+| Nature | `nature` |
+| Elsevier (Harvard) | `elsevier-harvard` |
+| AIAA | `american-institute-of-aeronautics-and-astronautics` |
+| 한국항행학회논문지 (CSL 없음, 내장) | `jant` |
+| JPNT (CSL 없음, 내장) | `jpnt` |
+
+번호식 스타일은 준 순서(= 본문 인용 순서)대로 번호를 다시 매기고, 저자-연도식은 알파벳순으로 정렬합니다. `style`을 비우면 학술지 프로필에 적힌 형식을 씁니다.
+
+### 작성 규정: 학술지 프로필
+
+프로필은 한 학술지의 규정을 값으로 적은 JSON입니다. 내장 프로필은 네 개입니다.
+
+| 프로필 | 내용 |
+|---|---|
+| `generic` (기본) | 학술지를 정하지 않아도 되는 공통 점검: 본문 인용과 참고문헌의 양방향 대조, 번호 연속성, 본문에서 언급되지 않은 그림·표, 캡션 없는 그림·표 |
+| `ieee` | IEEE Transactions 공통 템플릿: 번호식 인용과 인용 순서, 초록 150~250단어(인용 금지), Index Terms, 로마 숫자 장 번호, 참고문헌은 CSL `ieee`. 학술지별 세부 규정은 따로 확인 |
+| `jant` | 한국항행학회논문지: 국문 요약 1,000자, Abstract 200단어, Key words, 로마 숫자 장 번호, 번호식 인용과 인용 순서, 영문 참고문헌, 국·영문 캡션 짝, 단위 띄어쓰기 |
+| `jpnt` | JPNT: 필수 절, 저자-연도 인용, Fig./Table/Eq. 표기, 알파벳순 참고문헌, AI 사용 선언 절 |
+
+다른 학술지에 투고할 때는 프로필을 하나 만듭니다. Claude에게 이렇게 말하면 됩니다.
+
+> "〈학술지 이름〉 투고 규정을 찾아 읽고 PaperTrail 프로필로 만들어 줘. 규정에서 확인한 항목만 넣어."
+
+Claude가 규정을 읽고 `pt_journal_profile(action="save", name=..., settings=...)`를 부릅니다. 직접 쓸 수도 있습니다.
+
+```json
+{
+  "extends": "ieee",
+  "label": "〈투고할 IEEE 학술지 이름〉",
+  "source": "〈규정을 확인한 곳과 날짜〉",
+  "keywords": { "min": 3, "max": 8 },
+  "ref_rules": { "need_doi_or_url": true }
+}
+```
+
+`extends`로 내장 프로필을 물려받고 다른 부분만 적습니다. 위의 키워드 개수와 DOI 규칙은 적는 방법을 보여 주는 값이므로, 실제 값은 그 학술지의 최신 규정에서 확인해 넣으세요. 프로필은 볼트의 `13. PaperTrail/Journals/<이름>.json`에 저장되고, 파일을 다른 사람에게 주면 같은 점검을 그대로 쓸 수 있습니다. 쓸 수 있는 키는 `pt_journal_profile(action="show", name="jant")`로 내장 프로필을 열어 보면 알 수 있습니다.
+
+| 키 | 뜻 |
+|---|---|
+| `citation` | `numbered`, `author-year`, `auto`(참고문헌 목록 모양으로 판단) |
+| `reference` | `formatter`(`csl` · `jant` · `jpnt`), `csl`(스타일 ID), `order`(`citation` · `alphabetical` · `auto`) |
+| `abstract`, `abstract_local` | 요약 표지 정규식, 단어 수·글자 수 상한 |
+| `keywords` | 개수 범위, 첫 글자 대문자, 영문 전용 |
+| `required_sections` | 반드시 있어야 하는 제목의 정규식 목록 |
+| `headings` | 장 번호(`roman` · `arabic`), 절 번호(`dash` 2-1 · `dot` 2.1) |
+| `captions.bilingual`, `unit_space`, `sentence_start`, `abbreviations` | 국·영문 캡션 짝, 단위 띄어쓰기, 숫자로 시작하는 문장, 약어 정의 |
+| `wording` | 본문에서 찾을 금지 표기(정규식과 안내문) |
+| `ref_rules` | 영문 전용, et al. 금지, Vol./No. 대문자, DOI 표기 형식 |
+| `ai_policy` | 생성형 AI 규정: 선언 필수, 조항 없음, 모름 |
+
+근거 추적, 서지 검증, 실행 기록은 학술지와 무관하게 동작합니다. 원고는 한국어와 영어 모두 읽습니다.
 
 ## 수업 실습과 다른 점
 
@@ -195,7 +284,8 @@ Zotero에 첨부된 PDF에서 그 문장을 찾아 쪽 번호와 함께 "검증�
 | 내 실험 결과 | 워크플로우 밖 | CSV의 행·열을 근거로 등록, 재계산 후 불일치 검출 |
 | Obsidian 노트 | 논문 1편 = 노트 1개 | 주장 단위 노트가 원고·문헌·개념을 잇는 그래프 |
 | 사용 기록 | 캡쳐를 모아 수동 작성 | 실행마다 자동 기록, 산출물 존재 확인, docx 내보내기 |
-| 투고 형식 | 다루지 않음 | 학술지 규정을 코드로 옮겨 점검 |
+| 투고 형식 | 다루지 않음 | 학술지 규정을 프로필로 적어 점검, CSL 스타일 무엇으로든 참고문헌 생성 |
+| 검증 도구 | 다루지 않음 | 서지 검증과 다른 검증 MCP의 판정을 주장 단위로 쌓아 등급화, 층끼리 다르면 충돌 표시 |
 
 ## 한계와 실패 사례
 
@@ -209,6 +299,11 @@ Zotero에 첨부된 PDF에서 그 문장을 찾아 쪽 번호와 함께 "검증�
 - **한글(.hwp) 원고는 직접 읽지 못한다.** PDF나 docx로 내보내야 합니다. 2단 편집 PDF는 문단 순서가 섞여 요약·캡션 판정이 틀릴 수 있어 docx가 더 정확합니다.
 - **JANT 참고문헌의 제목 대소문자와 기울임체는 손으로 맞춘다.** 제목을 문장형으로 자동 변환하면 고유명사(Kalman, Galileo)가 깨지므로, Title Case로 보이는 항목을 알려 주기만 합니다.
 - **글꼴, 여백, 그림 해상도, 캡션 위치는 점검하지 못한다.**
+- **서지 검증은 Crossref와 OpenAlex에 등록된 문헌만 확인한다.** 학술대회 논문, 보고서, 단행본은 "등록 안 됨"으로 나오는 일이 흔하고, 이는 문헌이 없다는 뜻이 아닙니다. OpenAlex가 저자 이름을 성-이름 순서로 적은 논문에서 제1저자 불일치로 잘못 판정한 적이 있어 이름 전체에서 성을 찾도록 고쳤습니다. Zotero에는 한글로, 데이터베이스에는 영문으로 적힌 국내 논문은 제목·저자를 글자로 비교할 수 없어 "비교하지 않음"으로 알리고 판정에서 뺍니다.
+- **온라인 공개 연도와 인쇄본 연도가 다른 논문이 많다.** 실제 라이브러리 7건 중 2건이 그랬습니다. 어느 쪽을 쓸지는 학술지 관행에 따라 사람이 정합니다.
+- **외부 검증기의 판정은 받은 대로 기록할 뿐이다.** PaperTrail은 그 검증기가 옳은지 확인하지 않습니다. LLM 판정 도구는 틀릴 수 있으므로 "충돌"은 실패가 아니라 사람이 읽어 보라는 신호입니다.
+- **CSL 참고문헌은 글자 모양이 빠진 일반 텍스트다.** 기울임체는 반영되지 않고, Zotero가 실행 중이어야 합니다.
+- **프로필 점검은 프로필에 적은 만큼만 한다.** 규정을 잘못 옮겨 적으면 점검도 틀립니다. 내장 프로필 외에는 직접 확인한 규정만 넣으세요. 내장 `ieee`도 공통 템플릿 기준이라 학술지별 규정과 다를 수 있습니다.
 - **MCP Python SDK 2.x에서 이름이 바뀌었다.** 1.x 예제의 `from mcp.server.fastmcp import FastMCP`는 2.x에서 `from mcp.server.mcpserver import MCPServer`입니다. 이 프로젝트는 `mcp>=2,<3`에 맞춰져 있습니다.
 - **검증됨이 "주장이 옳다"는 뜻은 아니다.** 원문에 그 문장이 있고 파일에 그 값이 있다는 것까지만 확인합니다. 그 문장을 그 맥락에 써도 되는지는 사람이 판단합니다.
 

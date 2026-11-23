@@ -1,6 +1,6 @@
 [project]
 name = "papertrail-mcp"
-version = "0.1.0"
+version = "0.2.0"
 description = "논문 원고의 수치·인용 근거를 추적·검증하고, 연구 워크플로우 실행을 기록하는 MCP 서버 (Zotero + Obsidian + 내 결과 CSV)"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -10,6 +10,7 @@ dependencies = [
     "httpx>=0.27",
     "pymupdf>=1.24",
     "python-docx>=1.1",
+    "openpyxl>=3.1",
 ]
 
 [project.scripts]

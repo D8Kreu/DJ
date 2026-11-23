@@ -30,7 +30,7 @@ ARTNO = {
 
 
 def test_jant_reference_format():
-    from papertrail_mcp import jant, styles
+    from papertrail_mcp import jant, jpnt
 
     wang = dict(ITEMS[0]["data"], issue="1", pages="1-13")
     assert jant.format_reference(wang) == (
@@ -49,10 +49,10 @@ def test_jant_reference_format():
         "O. Montenbruck and P. Steigenberger, “The 2024 GPS accuracy improvement initiative,” GPS Solutions, "
         "Vol. 29, No. 1, Article No: 33, 2025. DOI: https://doi.org/10.1007/s10291-024-01763-y")
     # 번호는 준 순서대로 (알파벳순으로 바꾸지 않는다)
-    refs = styles.build_reference_list("jant", [ITEMS[0], ITEMS[1]])
+    refs = jant.build_reference_list([ITEMS[0], ITEMS[1]])
     assert refs[0]["reference"].startswith("[1] K. Wang") and refs[1]["reference"].startswith("[2] B. DeCleene")
     assert refs[1]["narrative"] == "[2]"
-    assert styles.build_reference_list("jpnt", [ITEMS[0], ITEMS[1]])[0]["citekey"] == "decleeneDefining2000"
+    assert jpnt.build_reference_list([ITEMS[0], ITEMS[1]])[0]["citekey"] == "decleeneDefining2000"
 
 
 def test_numeric_citation_parsing():
@@ -121,4 +121,4 @@ def test_jant_check_and_audit(env):  # noqa: F811
     assert "[1] K. Wang, A. El-Mowafy, and C. Rizos, “Integrity monitoring" in out
     assert "[2] B. DeCleene" in out and "발행 월" in out
     assert "제1저자 성 알파벳순" in s.pt_references(citekeys=["wangIntegrity2022"], style="jpnt")
-    assert "JANT의 논문투고요령" in s.pt_ai_declaration()
+    assert "JANT 투고·윤리 규정" in s.pt_ai_declaration()

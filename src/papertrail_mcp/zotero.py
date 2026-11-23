@@ -125,6 +125,24 @@ class Zotero:
             raise ZoteroError(f"컬렉션 '{name_or_key}'을 찾지 못했습니다. 있는 컬렉션: {names}")
         return [it for it in self.all_items() if key in it.get("data", {}).get("collections", [])]
 
+    # ---- CSL 참고문헌 ----
+    def bib(self, item_key: str, style: str, locale: str = "en-US") -> str:
+        """Zotero의 CSL 처리기로 항목 하나의 참고문헌을 만든다. style은 CSL ID(ieee, apa, nature …)."""
+        import html
+
+        try:
+            r = httpx.get(f"{self.base}/api/users/0/items", timeout=30,
+                          params={"itemKey": item_key, "format": "bib", "style": style, "locale": locale})
+        except httpx.HTTPError as e:
+            raise ZoteroError(f"Zotero에 연결할 수 없습니다({self.base}).") from e
+        if r.status_code != 200:
+            raise ZoteroError(
+                f"CSL 스타일 '{style}'을 쓸 수 없습니다. zotero.org/styles에서 스타일 ID를 확인하세요"
+                "(예: ieee, apa, nature, elsevier-harvard, american-physics-society)."
+            )
+        text = html.unescape(re.sub(r"<[^>]+>", "", r.text))
+        return re.sub(r"\s+", " ", text).strip()
+
     # ---- 첨부 PDF ----
     def pdf_paths(self, item: dict) -> list[Path]:
         paths: list[Path] = []

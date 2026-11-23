@@ -35,8 +35,8 @@ DEFAULTS: dict = {
     "ledger_dir": ".papertrail",
     # 결과 파일 폴더의 별칭. {"pod": "C:/data/pod"} 로 두면 "pod:results/a.csv" 처럼 쓸 수 있어 컴퓨터가 바뀌어도 기록이 유효하다
     "data_roots": {},
-    # 투고 대상 학술지 스타일: "jant"(번호식 인용, IEEE식 목록) 또는 "jpnt"(저자-연도, 알파벳순)
-    "journal_style": "jant",
+    # 투고 대상 학술지 프로필. 내장: "generic"(공통 점검만), "jant", "jpnt". 직접 만든 프로필 이름도 쓸 수 있다
+    "journal": "generic",
     # 학술지 약어 (jpnt 스타일에서만 쓴다. JANT는 학술지 이름을 풀어 쓴다)
     "journal_abbrev": {
         "Journal of Positioning, Navigation, and Timing": "JPNT",
@@ -51,7 +51,8 @@ DEFAULTS: dict = {
 ENV_KEYS = {
     "PAPERTRAIL_VAULT": "vault",
     "PAPERTRAIL_DIR": "pt_dir",
-    "PAPERTRAIL_JOURNAL_STYLE": "journal_style",
+    "PAPERTRAIL_JOURNAL": "journal",
+    "PAPERTRAIL_JOURNAL_STYLE": "journal",  # 0.1 이름(호환용)
     "PAPERTRAIL_STUDENT_NAME": "student_name",
     "PAPERTRAIL_LOG_FORM": "log_form_docx",
     "PAPERTRAIL_LOG_DIR": "log_export_dir",
@@ -130,6 +131,8 @@ def load_config() -> Config:
                     raw[k] = v
             source = str(p)
             break
+    if raw.get("journal_style"):  # 0.1 설정 파일 호환
+        raw["journal"] = raw.pop("journal_style")
     used = []
     for env, key in ENV_KEYS.items():
         if os.environ.get(env):

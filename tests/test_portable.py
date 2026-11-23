@@ -17,7 +17,7 @@ def test_env_only_config(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPERTRAIL_JOURNAL_STYLE", "jpnt")
     monkeypatch.setenv("PAPERTRAIL_DATA_ROOTS", f"pod={tmp_path / 'data'}; sim = {tmp_path / 'sim'}")
     cfg = config.load_config()
-    assert cfg.vault_path == vault and cfg.journal_style == "jpnt"
+    assert cfg.vault_path == vault and cfg.journal == "jpnt"
     assert set(cfg.data_roots) == {"pod", "sim"}
     assert "PAPERTRAIL_VAULT" in cfg.source
     assert config.require_vault(cfg) == vault

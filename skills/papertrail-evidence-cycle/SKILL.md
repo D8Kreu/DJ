@@ -17,6 +17,9 @@ description: 논문 원고에 넣을 근거 한 건을 검색 → Zotero 수집 
    - 사용자의 계산 결과: 먼저 `pt_data_lookup`으로 파일에서 값을 읽고, `source_kind="data"`, `data_file`, `column`, `filter`, `stat`으로 등록한다. `value`에는 원고에 쓴 표기 그대로 넣는다.
    - `concepts`에 볼트의 개념 노트 이름을 넣어 그래프를 잇는다.
    
+   - 새로 쓰는 문헌은 `pt_ref_verify(citekeys=[…])`로 서지와 철회 여부를 확인한다. "문제 있음"이 나오면 Zotero 서지를 고치거나 그 문헌을 쓸지 사용자에게 묻는다. 빠진 DOI·쪽·발행 월이 나오면 Zotero에 채우라고 알린다.
+   - 인용 검증 MCP가 연결되어 있으면(Starbuck, citecheck, Scite 등) 주장마다 돌려 보고, 돌려받은 판정을 `pt_external_check(target="C-…", checker="도구 이름", verdict="pass|warn|fail", detail="판정 문구와 근거")`로 기록한다. 연결되어 있지 않으면 건너뛰고 그렇다고 말한다. 사용자가 원문을 직접 읽고 확인해 주면 `checker="직접 확인"`으로 기록한다.
+
    그런 다음 `pt_run_stage(stage="note", artifacts=["note:<문헌 노트>", "claim:C-…"])`.
 5. **산출·검증.** 등록된 주장만을 근거로 원고 문장을 제안하거나 사용자의 문장을 다듬는다. `pt_claim_verify`로 다시 대조한다. "검증됨"이 아닌 주장은 문장에 쓰지 않고, 왜 실패했는지와 원문의 어디를 확인해야 하는지 알려 준다. 사용자가 원고 파일에 반영했다고 하면 `pt_run_stage(stage="output", artifacts=["file:<원고 경로>", "claim:C-…"])`.
 6. **마무리.** `pt_run_finish(run_id, result)`. 돌려받은 일지용 한 줄을 사용자에게 보여 준다. "아직 인정할 수 없습니다"가 나오면 빠진 단계를 알려 주고, 실제로 한 것만 보완한다.
@@ -28,9 +31,12 @@ description: 논문 원고에 넣을 근거 한 건을 검색 → Zotero 수집 
 - **하지 않은 단계는 기록하지 않는다.** 검색을 건너뛰었으면 search 단계를 지어내지 말고, 그 실행이 인정되지 않는다는 것을 그대로 알린다.
 - **한 작업을 여러 실행으로 쪼개지 않는다.** `pt_run_start`가 비슷한 목적의 실행이 있다고 경고하면 기존 실행을 이어 쓴다.
 - **검증 실패를 숨기지 않는다.** "불일치"나 "찾지 못함"은 사용자가 가장 먼저 알아야 할 결과다.
+- **"충돌"은 사람에게 넘긴다.** PaperTrail 대조는 통과했는데 외부 검증기나 서지 검증이 실패하면 종합 등급이 "충돌"이 된다. 문장이 원문에 있다는 것과 그 문장이 주장을 뒷받침한다는 것은 다르다. 어느 쪽이 옳은지 정하지 말고, 원문의 해당 쪽을 보여 주고 사용자가 판단하게 한다.
+- **외부 검증기의 결과를 지어내지 않는다.** 실제로 도구를 불러 받은 판정만 `pt_external_check`에 넣는다.
 
 ## 자주 쓰는 변형
 
-- **투고 전 전체 점검**: `pt_claim_verify(claim_id="all")` → `pt_manuscript_audit(path)` → `pt_journal_check(path)`. 세 결과를 "반드시 고칠 것 / 확인할 것 / 참고"로 묶어 보고한다.
-- **참고문헌 만들기**: `pt_references(citekeys=[…])`로 투고 학술지 형식의 목록을 받는다. 번호식 학술지(JANT)는 citekey를 본문에서 처음 인용하는 순서대로 준다. Zotero 서지가 비어 있다고 나온 항목은 Zotero에서 채운 뒤 다시 실행한다.
+- **투고 전 전체 점검**: `pt_claim_verify(claim_id="all")` → `pt_ref_verify(manuscript="…")` → `pt_manuscript_audit(path)` → `pt_journal_check(path)` → `pt_claim_list(only_problems=true)`. 결과를 "반드시 고칠 것 / 확인할 것 / 참고"로 묶어 보고한다.
+- **참고문헌 만들기**: `pt_references(citekeys=[…])`로 투고 학술지 형식의 목록을 받는다. 번호식 학술지는 citekey를 본문에서 처음 인용하는 순서대로 준다. `style`에 CSL 스타일 ID(`ieee`, `apa`, `nature` 등)를 주면 그 형식으로 나온다.
+- **새 학술지에 투고**: 그 학술지의 투고 규정을 찾아 읽고, 규정에서 확인한 항목만 `pt_journal_profile(action="save", name=…, settings=…)`로 저장한다. 확인하지 못한 한도를 추측해 넣지 않는다. 저장한 뒤 `pt_journal_check(path, journal=…)`로 점검한다. Zotero 서지가 비어 있다고 나온 항목은 Zotero에서 채운 뒤 다시 실행한다.
 - **주간 정리**: `pt_weekly_log(export_docx=true)`.

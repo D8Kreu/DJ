@@ -58,6 +58,25 @@ def _read_csv(path: Path) -> list[dict]:
     raise VerifyError(f"CSV 인코딩을 읽지 못했습니다: {path}")
 
 
+def _read_xlsx(path: Path, sheet: str) -> list[dict]:
+    try:
+        import openpyxl
+    except ImportError as e:  # pragma: no cover
+        raise VerifyError("엑셀 파일을 읽으려면 openpyxl이 필요합니다.") from e
+    wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+    try:
+        if sheet and sheet not in wb.sheetnames:
+            raise VerifyError(f"시트 '{sheet}'가 없습니다. 있는 시트: {', '.join(wb.sheetnames)}")
+        ws = wb[sheet] if sheet else wb[wb.sheetnames[0]]
+        rows = list(ws.iter_rows(values_only=True))
+    finally:
+        wb.close()
+    if not rows:
+        return []
+    header = [str(h).strip() if h is not None else f"col{i + 1}" for i, h in enumerate(rows[0])]
+    return [{h: ("" if v is None else str(v)) for h, v in zip(header, r)} for r in rows[1:] if any(v is not None for v in r)]
+
+
 def _same(cell: str, want) -> bool:
     cell = (cell or "").strip()
     w = str(want).strip()
@@ -79,14 +98,16 @@ def percentile(xs: list[float], q: float) -> float:
 
 
 def data_lookup(file: str, column: str, stat: str = "value", flt: dict | None = None) -> dict:
+    file, _, sheet = str(file).partition("#") if re.search(r"\.xls[xm]#", str(file), re.I) else (str(file), "", "")
     path = Path(file)
     if not path.is_file():
         raise VerifyError(f"파일이 없습니다: {file}")
-    if path.suffix.lower() not in (".csv", ".txt", ".tsv"):
-        raise VerifyError(f"CSV만 읽을 수 있습니다({path.suffix}). 엑셀·MAT 파일은 CSV로 내보낸 뒤 쓰세요.")
+    ext = path.suffix.lower()
+    if ext not in (".csv", ".txt", ".tsv", ".xlsx", ".xlsm"):
+        raise VerifyError(f"CSV와 엑셀(.xlsx)만 읽을 수 있습니다({path.suffix}). MAT 등은 CSV로 내보낸 뒤 쓰세요.")
     if stat not in STATS:
         raise VerifyError(f"stat은 {', '.join(STATS)} 중 하나여야 합니다.")
-    rows = _read_csv(path)
+    rows = _read_xlsx(path, sheet) if ext in (".xlsx", ".xlsm") else _read_csv(path)
     if not rows:
         raise VerifyError(f"빈 파일입니다: {file}")
     cols = list(rows[0].keys())
