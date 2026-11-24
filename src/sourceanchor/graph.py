@@ -14,7 +14,7 @@ from pathlib import Path
 from .config import Config
 from .sources import zotero_link
 from .store import (
-    NEEDS_QUOTE, VERDICTS, Ledger, cite_short, cited_keys, manuscript_stem, md, paper_key, safe_name,
+    NEEDS_QUOTE, USER_MARK, VERDICTS, Ledger, cite_short, cited_keys, manuscript_stem, md, paper_key, safe_name,
     topic_tag, write_job_note, write_note, ystr,
 )
 
@@ -279,6 +279,7 @@ def refresh(cfg: Config, led: Ledger) -> dict:
         if job.get("note"):
             write_job_note(cfg, job, stems)
     papers = [write_paper_note(cfg, e) for e in idx.values()]
+    removed = _remove_stale_papers(cfg, {p.name for p in papers})
     by_ms: dict[str, list[dict]] = {}
     by_concept: dict[str, list[dict]] = {}
     for job in led.jobs.values():
@@ -291,9 +292,29 @@ def refresh(cfg: Config, led: Ledger) -> dict:
     mss = [write_manuscript_note(cfg, name, jobs, idx) for name, jobs in by_ms.items()]
     cons = [write_concept_evidence(cfg, c, jobs, idx) for c, jobs in by_concept.items()]
     colors = setup_graph_colors(cfg)
-    return {"papers": papers, "manuscripts": mss, "concepts": cons, "graph_colors": colors}
+    return {"papers": papers, "manuscripts": mss, "concepts": cons, "graph_colors": colors, "removed": removed}
+
+
+def _remove_stale_papers(cfg: Config, keep: set[str]) -> list[str]:
+    """인용 키가 바뀌는 등으로 더 이상 기록에 없는 논문 노트를 지운다. 사용자가 메모를 쓴 노트는 남긴다."""
+    folder = cfg.sa_path / "Papers"
+    removed = []
+    if not folder.is_dir():
+        return removed
+    for f in folder.glob("*.md"):
+        if f.name in keep:
+            continue
+        text = f.read_text(encoding="utf-8")
+        if not text.startswith("---\ntype: sa-paper"):
+            continue
+        memo = text.split(USER_MARK, 1)[1].strip() if USER_MARK in text else "x"
+        if not memo:
+            f.unlink()
+            removed.append(f.stem)
+    return removed
 
 
 def summary_line(cfg: Config, r: dict) -> str:
     return (f"연결 노트: 논문 {len(r['papers'])}개 · 원고 {len(r['manuscripts'])}개 · 개념 {len(r['concepts'])}개"
-            + (" · 그래프뷰 색 그룹 설정" if r["graph_colors"] else ""))
+            + (" · 그래프뷰 색 그룹 설정" if r["graph_colors"] else "")
+            + (f" · 지난 논문 노트 {len(r['removed'])}개 정리" if r.get("removed") else ""))

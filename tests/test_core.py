@@ -296,3 +296,15 @@ def test_target_order():
     from sourceanchor.graph import target_key
     ts = ["I장 둘째 문단 첫째 문장", "Ⅰ장 첫째 문단 셋째 문장", "I장 첫째 문단 둘째 문장", "II장"]
     assert sorted(ts, key=target_key) == ["I장 첫째 문단 둘째 문장", "Ⅰ장 첫째 문단 셋째 문장", "I장 둘째 문단 첫째 문장", "II장"]
+
+
+def test_stale_paper_notes_removed_unless_memo(env):
+    _run_job("LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다고 알려져 있다.", "I장 첫째 문단 셋째 문장",
+             "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [6].", ["LEO 정밀궤도결정"])
+    papers = env / "14. SourceAnchor" / "Papers"
+    mark = server.store.USER_MARK
+    (papers / "@oldKey.md").write_text("---\ntype: sa-paper\n---\n# old\n\n" + mark + "\n", encoding="utf-8")
+    (papers / "@kept.md").write_text("---\ntype: sa-paper\n---\n# kept\n\n" + mark + "\n내 메모\n", encoding="utf-8")
+    r = server.sa_relink()
+    assert "지난 논문 노트 1개 정리" in r
+    assert not (papers / "@oldKey.md").exists() and (papers / "@kept.md").exists() and (papers / "@hauschildPrecise2021.md").exists()
