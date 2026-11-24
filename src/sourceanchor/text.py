@@ -57,9 +57,17 @@ def skeleton(s: str) -> str:
 
 
 def tokens(s: str) -> list[str]:
+    """영어는 단어(하이픈 단어는 조각도), 한국어는 어절과 두 글자씩 끊은 조각.
+    한국어 조각은 '방송궤도력으로'와 '방송궤도력'처럼 조사가 붙은 말을 서로 맞추기 위한 것이다."""
     s = nfkc(s).lower()
     out = []
     for t in re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*|[가-힣]+", s):
+        if "가" <= t[0] <= "힣":
+            if len(t) > 1:
+                out.append(t)
+            if len(t) > 2:
+                out += ["ko:" + t[i : i + 2] for i in range(len(t) - 1)]
+            continue
         parts = [t] + (t.split("-") if "-" in t else [])
         for p in parts:
             if p and p not in STOP and (len(p) > 1 or p.isdigit()):

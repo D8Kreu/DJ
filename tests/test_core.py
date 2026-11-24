@@ -188,3 +188,45 @@ def test_pool_merges_by_doi_and_title():
     a = pool.add({"doi": "10.1/x", "title": "A long enough title for matching", "authors": ["Kim"], "pdf_urls": [], "snippets": []}, "openalex", 0)
     b = pool.add({"doi": "", "title": "A long enough title for matching", "authors": ["Kim", "Lee"], "pdf_urls": ["u"], "snippets": []}, "s2", 3)
     assert a is b and len(pool.items) == 1 and a["hits"] == {"openalex": 0, "s2": 3} and a["pdf_urls"] == ["u"]
+
+
+# ---------- 한국어 · 외부 MCP 결과 ----------
+KO_PAGES = [
+    {"page": 1, "label": "421", "text": "요약\n\n본 논문에서는 방송궤도력으로 계산한 위성궤도 및 시계와의 차이를 계산하였다. Block IIA와 IIF의 SISRE 오차가 2.8배 차이가 나는 것을 확인하였다."},
+    {"page": 2, "label": "422", "text": "서론\n\nIGS는 정밀한 GNSS 궤도력을 제공하기 위해 전 세계 기관이 연합한 단체이다."},
+]
+
+
+def test_korean_particles_match_by_bigrams():
+    top = rank_passages(KO_PAGES, tokens("방송궤도력의 SISRE 차이"), 1)
+    assert top and top[0]["page"] == 1
+
+
+def test_korean_quote_verified():
+    r = find_quote("Block IIA와 IIF의 SISRE 오차가 2.8배 차이가 나는 것을 확인하였다", KO_PAGES)
+    assert r["found"] and r["label"] == "421"
+
+
+def test_sa_add_imports_external_paper(env, monkeypatch):
+    def fake_acquire(p, cache_dir, zot, email="", max_mb=40, refresh=False):
+        assert "https://koreascience.kr/article/JAKO201433150758892.pdf" in p["pdf_urls"]
+        res = {"level": "fulltext", "origin": "test", "pages": KO_PAGES}
+        path = cache_dir / "texts" / f"{fulltext.paper_key(p)}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
+        return res
+
+    monkeypatch.setattr(fulltext, "acquire", fake_acquire)
+    E = server.ExtPaper
+    out = server.sa_add(papers=[E(title="GPS 방송궤도력 오차의 장기간 변화 분석", doi="10.12673/jant.2014.18.5.421", authors=["김민규", "김정래"], year=2014,
+                                  venue="한국항행학회논문지", source_id="JAKO201433150758892")],
+                        source="KISTI ScienceON", sentence="GPS 방송궤도력의 SISRE는 위성 종류에 따라 다르다.", queries=["GPS 방송궤도력 SISRE"], enrich=False)
+    assert "후보 1편 추가" in out and "김민규, 김정래 2014" in out and "전문" in out
+    jid = out.split("## ")[1].split(" ·")[0]
+    # 같은 논문을 다시 넣으면 중복으로 건너뛴다
+    again = server.sa_add(job_id=jid, papers=[E(title="GPS 방송궤도력 오차의 장기간 변화 분석", doi="10.12673/JANT.2014.18.5.421")], source="KISTI ScienceON", enrich=False)
+    assert "후보 0편 추가 (중복 1편 제외)" in again
+    r = server.sa_judge(jid, [server.Judgment(paper="P1", verdict="supports", quote="Block IIA와 IIF의 SISRE 오차가 2.8배 차이가 나는 것을 확인하였다")])
+    assert "✅ P1" in r and "p. 421" in r
+    led = server.Ledger(server.load_config())
+    assert 'KISTI ScienceON "GPS 방송궤도력 SISRE"' in [a["label"] for a in led.jobs[jid]["stages"]["search"]["artifacts"]]

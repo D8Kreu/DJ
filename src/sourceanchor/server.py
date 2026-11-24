@@ -29,6 +29,7 @@ INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하�
 집필(근거 찾기) 1회: sa_find → (후보 구절을 읽고) sa_judge → (뒷받침 문헌을 Zotero MCP로 저장) sa_note → (원고에 넣은 문장) sa_finish.
 공부 1회: sa_learn → (후보를 보고 순서를 정해) Zotero 저장 → sa_path → (이해한 내용 한두 문장) sa_finish.
 원고에서 인용이 필요한 문장 고르기: sa_scan. 고른 문장마다 집필 1회를 따로 돌린다.
+국내 문헌: KISTI ScienceON MCP 같은 다른 검색 MCP로 찾은 논문은 sa_add(job_id, papers, source)로 같은 작업에 들여와 판정한다. 그 MCP가 준 값만 넘긴다.
 
 역할 나누기: 검색어(영어 1~4개)는 Claude가 문장에서 핵심 주장을 뽑아 만든다. 한국어 문장이면 영어로 옮긴 문장(sentence_en)도 넘긴다.
 판정은 Claude가 구절만 보고 한다: supports(뒷받침) · partial(일부) · related(관련 있으나 뒷받침 안 함) · contradicts(반박) · cannot_assess(판단 불가).
@@ -207,7 +208,7 @@ def sa_find(
     known = {(c.get("doi") or norm_title(c.get("title", ""))) for c in job["candidates"].values()}
     ranked = sorted(pool.items, key=lambda p: -search.score(p, prof["venues"], year_from, year_to))
     ranked = [p for p in ranked if search.score(p, prof["venues"], year_from, year_to) > 0 and (p.get("doi") or norm_title(p.get("title", ""))) not in known][:max_papers]
-    qwords = search.query_words(cfg, sentence_en or sentence, queries, prof["synonyms"])
+    qwords = search.query_words(cfg, f"{sentence} {sentence_en}", queries, prof["synonyms"])
     search.acquire_all(cfg, zot, ranked, qwords, k=2)
     start = len(job["candidates"])
     pids, passages = [], {}
@@ -260,7 +261,7 @@ def sa_passages(
     if not t or not t["pages"]:
         return f"{paper}: 확보한 원문이 없습니다(근거 수준: {LEVEL_KO.get(c.get('level', ''), '-')})."
     prof = load_profile(cfg.field)
-    words = expand_query(tokens(" ".join(queries or job["queries"]) + " " + job.get("sentence_en", "")), prof["synonyms"])
+    words = expand_query(tokens(" ".join(queries or job["queries"]) + " " + job["sentence"] + " " + job.get("sentence_en", "")), prof["synonyms"])
     ps = rank_passages(t["pages"], words, k)
     lines = [f"## {job['id']} · {paper} · {store.paper_line(c)}", f"근거 수준: {LEVEL_KO.get(t['level'], '')} ({t['origin']})"]
     for x in ps:
@@ -268,6 +269,122 @@ def sa_passages(
     if not ps:
         lines.append("검색어와 맞는 구절이 없습니다.")
     return "\n".join(lines)
+
+
+class ExtPaper(BaseModel):
+    title: str = Field(description="논문 제목(원문 그대로, 한국어 가능)")
+    doi: str = Field(default="", description="DOI. 있으면 꼭 넣는다(Zotero 연결, 공개 원문 찾기에 쓴다)")
+    authors: list[str] = Field(default=[], description="저자 이름 목록")
+    year: int | None = Field(default=None, description="발행 연도")
+    venue: str = Field(default="", description="학술지·학회 이름")
+    abstract: str = Field(default="", description="그 MCP가 준 초록 원문 그대로. 요약하거나 고쳐 쓰지 않는다")
+    pdf_url: str = Field(default="", description="그 MCP가 준 원문(PDF) 주소")
+    source_id: str = Field(default="", description="그 출처의 논문 번호. 예: KISTI ScienceON의 CN 'JAKO201433150758892'")
+
+
+def _ext_to_paper(e: ExtPaper) -> dict:
+    urls = [e.pdf_url.strip()] if e.pdf_url.strip() else []
+    sid = e.source_id.strip()
+    if sid.upper().startswith("JAKO"):  # KISTI CN → KoreaScience 원문 PDF
+        urls.append(f"https://koreascience.kr/article/{sid}.pdf")
+    return {
+        "doi": norm_doi(e.doi), "title": e.title.strip(), "authors": [a.strip() for a in e.authors if a.strip()],
+        "year": e.year, "venue": e.venue.strip(), "abstract": e.abstract.strip(), "citations": None, "type": "",
+        "pdf_urls": urls, "snippets": [], "source_id": sid,
+    }
+
+
+@mcp.tool(name="sa_add", annotations=RW_NET)
+@guarded
+def sa_add(
+    papers: Annotated[list[ExtPaper], Field(description="다른 검색 MCP(KISTI ScienceON, PubMed, Scite 등)가 돌려준 논문. 그 MCP의 결과에 있는 값만 넣는다", min_length=1, max_length=15)],
+    source: Annotated[str, Field(description="결과를 준 출처 이름. 예: 'KISTI ScienceON'", min_length=2)],
+    job_id: Annotated[str, Field(description="논문을 더할 근거 찾기 작업 ID. 비우면 sentence로 새 작업을 만든다")] = "",
+    sentence: Annotated[str, Field(description="새 작업일 때 근거를 찾을 원고 문장")] = "",
+    sentence_en: Annotated[str, Field(description="새 작업이고 문장이 한국어일 때 영어 번역")] = "",
+    queries: Annotated[list[str], Field(description="그 MCP에서 실제로 쓴 검색어(기록용). 예: ['GPS 방송궤도력 SISRE']")] = [],
+    enrich: Annotated[bool, Field(description="DOI가 있으면 OpenAlex에서 공개 원문 주소·피인용 수를 더 찾는다")] = True,
+) -> str:
+    """다른 검색 MCP가 찾은 논문을 근거 찾기 작업의 후보로 들여온다. 이후는 sa_find와 같다:
+    원문(Zotero PDF → 공개 PDF → 초록)을 확보하고 문장과 가까운 구절을 쪽 번호와 함께 보여 주며, sa_judge로 판정한다.
+
+    국내 문헌은 KISTI ScienceON MCP로 국문 검색어를 써서 찾고, 결과의 제목·저자·연도·학술지·DOI·초록·CN을 그대로 넘긴다.
+    이 호출은 해당 작업의 '검색' 단계에 출처와 검색어를 더해 기록한다.
+    """
+    cfg, led, zot = ctx()
+    prof = load_profile(cfg.field)
+    if job_id.strip():
+        job = led.get(job_id)
+        if job["mode"] != "find":
+            return f"오류: {job['id']}는 공부 작업입니다. sa_add는 근거 찾기 작업에만 씁니다."
+    else:
+        if len(sentence.strip()) < 8:
+            return "오류: 새 작업을 만들려면 sentence(원고 문장)가 필요합니다. 기존 작업에 더하려면 job_id를 주세요."
+        dup = _similar_job(led, "find", sentence)
+        if dup:
+            return f"⚠️ 비슷한 문장의 작업이 이미 있습니다: **{dup['id']}**. sa_add(job_id='{dup['id']}', …)로 그 작업에 더하세요."
+        job = _new_job(led, "find", sentence)
+        if sentence_en.strip():
+            job["sentence_en"] = sentence_en.strip()
+    known = {(c.get("doi") or norm_title(c.get("title", ""))) for c in job["candidates"].values()}
+    new, skipped = [], 0
+    for e in papers:
+        p = _ext_to_paper(e)
+        key = p["doi"] or norm_title(p["title"])
+        if not p["title"] or key in known:
+            skipped += 1
+            continue
+        known.add(key)
+        if enrich and p["doi"]:
+            try:
+                w = src.oa_work(p["doi"], cfg.openalex_api_key)
+            except SourceError:
+                w = None
+            if w:
+                p["pdf_urls"] = list(dict.fromkeys(p["pdf_urls"] + w.get("pdf_urls", [])))
+                p["citations"] = w.get("citations")
+                p["openalex_id"] = w.get("openalex_id", "")
+                p["abstract"] = p["abstract"] or w.get("abstract", "")
+                p["venue"] = p["venue"] or w.get("venue", "")
+                p["year"] = p["year"] or w.get("year")
+        p["hits"] = {source: len(new)}
+        new.append(p)
+    try:
+        dmap, tmap = zot.by_doi(), zot.by_title()
+        for p in new:
+            it = (dmap.get(p["doi"]) if p["doi"] else None) or tmap.get(norm_title(p["title"]))
+            if it:
+                p["zotero_key"], p["citekey"] = it["key"], Zotero.citekey_of(it)
+    except SourceError:
+        pass
+    qwords = search.query_words(cfg, f"{job['sentence']} {job.get('sentence_en', '')}", job["queries"] + list(queries), prof["synonyms"])
+    search.acquire_all(cfg, zot, new, qwords, k=2)
+    start = len(job["candidates"])
+    pids, passages = [], {}
+    for i, p in enumerate(new, start=start + 1):
+        pid = f"P{i}"
+        job["candidates"][pid] = {**search.strip_for_ledger(p), "source": source}
+        if p.get("source_id"):
+            job["candidates"][pid]["source_id"] = p["source_id"]
+        passages[pid] = p.get("passages") or []
+        pids.append(pid)
+    job["queries"] = list(dict.fromkeys(job["queries"] + [q.strip() for q in queries if q.strip()]))
+    prev = job["stages"].get("search", {}).get("summary", "")
+    add = f"{source} {len(pids)}편"
+    full = sum(1 for c in job["candidates"].values() if c.get("level") == "fulltext")
+    summary = (prev.split(" → ")[0] + f" + {add}" if prev else add) + f" → 후보 {len(job['candidates'])}편(전문 {full}편)"
+    arts = [{"kind": "query", "ref": f"{source}:{q}", "label": f'{source} "{q}"', "ok": None} for q in queries if q.strip()] or [{"kind": "query", "ref": f"{source}:{len(pids)}", "label": add, "ok": None}]
+    store.set_stage(job, "search", summary, arts)
+    store.write_job_note(cfg, job)
+    led.save()
+    levels = [job["candidates"][x].get("level") for x in pids]
+    head = [
+        f"## {job['id']} · {source}에서 후보 {len(pids)}편 추가" + (f" (중복 {skipped}편 제외)" if skipped else ""),
+        f"문장: “{job['sentence']}”",
+        f"원문 확인: 전문 {levels.count('fulltext')} · 초록만 {levels.count('abstract')} · 없음 {levels.count('none')}",
+    ]
+    tail = ["", "---", f"다음: 구절만 보고 판정해 sa_judge(job_id='{job['id']}', judgments=[…])를 부르세요. 국문 원문은 국문 문장을 글자 그대로 인용합니다."]
+    return "\n".join(head + _render_candidates(job, pids, passages) + tail)
 
 
 class Judgment(BaseModel):

@@ -103,10 +103,11 @@ class Ledger:
 def cite_short(p: dict) -> str:
     a = p.get("authors") or []
     who = a[0] if a else "저자 미상"
+    ko = bool(a) and any("가" <= ch <= "힣" for ch in a[0])
     if len(a) == 2:
-        who = f"{a[0]} and {a[1]}"
+        who = f"{a[0]}, {a[1]}" if ko else f"{a[0]} and {a[1]}"
     elif len(a) > 2:
-        who = f"{a[0]} et al."
+        who = f"{a[0]} 외" if ko else f"{a[0]} et al."
     return f"{who} {p.get('year') or 'n.d.'}"
 
 
