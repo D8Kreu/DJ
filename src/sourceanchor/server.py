@@ -346,15 +346,16 @@ def sa_add(
         job = _new_job(led, "find", sentence)
         if sentence_en.strip():
             job["sentence_en"] = sentence_en.strip()
-    known = {(c.get("doi") or norm_title(c.get("title", ""))) for c in job["candidates"].values()}
+    # DOI와 제목 둘 다로 이미 있는 후보를 거른다(한쪽에만 DOI가 있어도 같은 논문으로 본다)
+    known = {k for c in job["candidates"].values() for k in (c.get("doi"), norm_title(c.get("title", ""))) if k}
     new, skipped = [], 0
     for e in papers:
         p = _ext_to_paper(e)
-        key = p["doi"] or norm_title(p["title"])
-        if not p["title"] or key in known:
+        keys = {k for k in (p["doi"], norm_title(p["title"])) if k}
+        if not p["title"] or keys & known:
             skipped += 1
             continue
-        known.add(key)
+        known |= keys
         if enrich and p["doi"]:
             try:
                 w = src.oa_work(p["doi"], cfg.openalex_api_key)
