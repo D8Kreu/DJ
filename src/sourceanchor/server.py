@@ -126,7 +126,15 @@ def sa_status() -> str:
     z = Zotero(cfg.zotero_base).ping()
     lines.append(f"- Zotero: {'✅ ' + str(z['items']) + '개 항목' if z['ok'] else '❌ ' + z.get('error', '')}")
     s2 = src.s2_status(cfg.s2_api_key)
-    s2_txt = "✅" if s2.get("ok") else ("⚠️ 요청 한도 초과(429) — 키 없이는 공용 한도를 나눠 씁니다. 무료 키를 신청해 s2_api_key에 넣으세요." if s2.get("code") == 429 else f"❌ {s2}")
+    if s2.get("ok"):
+        s2_txt = "✅"
+    elif s2.get("code") == 403:
+        s2_txt = "❌ 키가 거부됨(403). s2_api_key 값을 확인하세요."
+    elif s2.get("code") == 429:
+        s2_txt = ("⚠️ 키는 받아들여졌지만 지금 요청 한도 초과(429). 잠시 뒤 다시 확인하세요(키 한도는 초당 1회)." if cfg.s2_api_key
+                  else "⚠️ 요청 한도 초과(429) — 키 없이는 공용 한도를 나눠 씁니다. 무료 키를 신청해 s2_api_key에 넣으세요.")
+    else:
+        s2_txt = f"❌ {s2}"
     lines.append(f"- Semantic Scholar: {s2_txt} · 키 {'있음' if cfg.s2_api_key else '없음'}")
     oa = src.oa_status(cfg.openalex_api_key)
     oa_txt = ("✅" + (" (키 없음: 같은 IP의 공용 일일 한도를 나눠 씀. openalex.org/settings/api에서 무료 키를 직접 받아 openalex_api_key에 넣으세요)" if oa.get("shared") else " (개인 키)")) if oa.get("ok") else f"❌ {oa}"

@@ -98,8 +98,8 @@ def gather(cfg: Config, zot: Zotero | None, queries: list[str], year_from: int |
                     pool.add(p, "s2_snippet", i)
                     cnt += 1
             except SourceError as e:
-                err = str(e)
-                break
+                err = str(e)  # 한 검색어가 막혀도 나머지 검색어는 계속 찾는다
+                continue
         report.append(("Semantic Scholar", cnt, err))
     if "openalex" in use:
         cnt, err = 0, ""
@@ -165,11 +165,11 @@ def cache_path(cfg: Config) -> Path:
 
 
 def report_short(report: list[tuple]) -> str:
-    """일지용: 'OpenAlex 20 · Zotero 0 (Semantic Scholar 건너뜀)'"""
-    ok = [f"{n} {c}건" for n, c, e in report if not e]
-    skipped = [n for n, c, e in report if e]
+    """일지용: 'OpenAlex 20건 · Semantic Scholar 6건 (Semantic Scholar 일부 건너뜀)'"""
+    ok = [f"{n} {c}건" for n, c, e in report if not e or c]
+    skipped = [n + (" 일부" if c else "") for n, c, e in report if e]
     return " · ".join(ok) + (f" ({', '.join(skipped)} 건너뜀)" if skipped else "")
 
 
 def report_long(report: list[tuple]) -> str:
-    return " · ".join(f"{n} {c}건" + (f" (건너뜀: {e})" if e else "") for n, c, e in report)
+    return " · ".join(f"{n} {c}건" + (f" (일부 건너뜀: {e})" if e and c else f" (건너뜀: {e})" if e else "") for n, c, e in report)

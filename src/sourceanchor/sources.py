@@ -41,7 +41,14 @@ class _Pacer:
 PACER = _Pacer()
 
 
-def get_json(url: str, params: dict | None = None, headers: dict | None = None, gap: float = 0.1, timeout: float = 25.0, retries: int = 1):
+def backoff(attempt: int, base: float = 1.0, cap: float = 16.0) -> float:
+    """지수 백오프(1, 2, 4, 8 … 초)에 0~0.5초의 무작위 지연을 더한다."""
+    import random
+
+    return min(cap, base * (2 ** attempt)) + random.uniform(0, 0.5)
+
+
+def get_json(url: str, params: dict | None = None, headers: dict | None = None, gap: float = 0.1, timeout: float = 25.0, retries: int = 3):
     host = urlparse(url).netloc
     for attempt in range(retries + 1):
         PACER.wait(host, gap)
@@ -49,14 +56,15 @@ def get_json(url: str, params: dict | None = None, headers: dict | None = None, 
             r = httpx.get(url, params=params, headers={**UA, **(headers or {})}, timeout=timeout, follow_redirects=True)
         except httpx.HTTPError as e:
             if attempt < retries:
-                time.sleep(1.5)
+                time.sleep(backoff(attempt))
                 continue
             raise SourceError(f"{host}에 연결하지 못했습니다: {type(e).__name__}") from e
         if r.status_code in (429, 500, 502, 503, 504) and attempt < retries:
-            time.sleep(2.0 * (attempt + 1))
+            wait = r.headers.get("Retry-After", "")
+            time.sleep(float(wait) if wait.replace(".", "", 1).isdigit() else backoff(attempt))
             continue
         if r.status_code == 429:
-            raise SourceError(f"{host}: 요청 한도 초과(429). API 키를 설정하면 한도가 늘어납니다.")
+            raise SourceError(f"{host}: 요청 한도 초과(429). {retries}번 다시 시도했지만 계속 막혔습니다. 잠시 뒤 다시 하거나 API 키를 확인하세요.")
         if r.status_code == 404:
             return None
         if r.status_code != 200:
@@ -250,7 +258,7 @@ def s2_search(query: str, key: str = "", limit: int = 10, years: str = "") -> li
     params = {"query": query, "limit": limit, "fields": S2_FIELDS}
     if years:
         params["year"] = years
-    j = get_json(f"{S2}/paper/search", params, _s2_headers(key), gap=0.15 if key else 1.1)
+    j = get_json(f"{S2}/paper/search", params, _s2_headers(key), gap=1.1)
     return [_s2_paper(p) for p in (j or {}).get("data", []) or []]
 
 
@@ -259,7 +267,7 @@ def s2_snippets(query: str, key: str = "", limit: int = 10, years: str = "") -> 
     params = {"query": query, "limit": limit}
     if years:
         params["year"] = years
-    j = get_json(f"{S2}/snippet/search", params, _s2_headers(key), gap=0.15 if key else 1.1)
+    j = get_json(f"{S2}/snippet/search", params, _s2_headers(key), gap=1.1)
     out = []
     for row in (j or {}).get("data", []) or []:
         sn, p = row.get("snippet") or {}, row.get("paper") or {}
@@ -353,11 +361,17 @@ def oa_status(key: str = "") -> dict:
 
 
 def s2_status(key: str = "") -> dict:
-    try:
-        r = httpx.get(f"{S2}/paper/search", params={"query": "gnss", "limit": 1, "fields": "title"}, headers={**UA, **_s2_headers(key)}, timeout=15)
-        return {"ok": r.status_code == 200, "code": r.status_code}
-    except Exception as e:  # pragma: no cover
-        return {"ok": False, "error": type(e).__name__}
+    """키가 받아들여지는지(403이 아닌지)와 지금 응답하는지를 본다. 429면 백오프로 두 번 더 시도한다."""
+    for attempt in range(3):
+        try:
+            PACER.wait("api.semanticscholar.org", 1.1)
+            r = httpx.get(f"{S2}/paper/search", params={"query": "gnss", "limit": 1, "fields": "title"}, headers={**UA, **_s2_headers(key)}, timeout=15)
+        except Exception as e:  # pragma: no cover
+            return {"ok": False, "error": type(e).__name__}
+        if r.status_code != 429:
+            return {"ok": r.status_code == 200, "code": r.status_code}
+        time.sleep(backoff(attempt))
+    return {"ok": False, "code": 429}
 
 
 # ======================================================================
