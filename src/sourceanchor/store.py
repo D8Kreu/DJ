@@ -180,7 +180,19 @@ def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
     if sid == "collect":
         names = [a.get("label") or a["ref"] for a in ok_arts]
         shown = ", ".join(names[:3]) + (f" 외 {len(names) - 3}편" if len(names) > 3 else "")
-        return f"{label}: {shown} ({len(names)}편)" if names else f"{label}: (확인된 문헌 없음)"
+        if not names:
+            return f"{label}: (확인된 문헌 없음)"
+        new = sum(1 for a in ok_arts if a.get("new"))
+        old = sum(1 for a in ok_arts if a.get("new") is False)
+        if new and old:
+            count = f"신규 {new}편 · 기존 {old}편 확인"
+        elif old:
+            count = f"기존 {old}편 확인"
+        elif new:
+            count = f"신규 {new}편"
+        else:
+            count = f"{len(names)}편"
+        return f"{label}: {shown} ({count})"
     if sid == "note":
         notes = [a for a in ok_arts if a["kind"] == "note"]
         first = f"「{Path(notes[0]['ref']).stem}」" if notes else ""

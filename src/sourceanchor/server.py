@@ -108,7 +108,9 @@ def _zotero_artifacts(zot: Zotero, job: dict, citekeys: list[str]) -> tuple[list
                 matched = pid
                 break
         label = f"{store.cite_short(p)}"
-        arts.append({"kind": "zotero", "ref": p["citekey"] or it["key"], "label": label, "ok": True, "link": zotero_link(it["key"])})
+        added = (it.get("data", {}).get("dateAdded") or "")[:10]
+        arts.append({"kind": "zotero", "ref": p["citekey"] or it["key"], "label": label, "ok": True, "link": zotero_link(it["key"]),
+                     "added": added, "new": (added >= job["date"]) if added else None})
         msgs.append(f"- ✅ {p['citekey'] or it['key']} ({label})" + (f" ↔ {matched}" if matched else " (후보 목록에 없는 문헌)"))
     return arts, msgs
 
