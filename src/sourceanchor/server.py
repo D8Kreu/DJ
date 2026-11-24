@@ -174,6 +174,51 @@ def _new_job(led: Ledger, mode: str, sentence: str, **extra) -> dict:
     return job
 
 
+def _local_added(item: dict) -> str:
+    """Zotero의 dateAdded(UTC, 예: '2026-11-24T23:10:05Z')를 이 컴퓨터의 현지 시각 'YYYY-MM-DD HH:MM'으로."""
+    raw = (item.get("data", {}).get("dateAdded") or "").strip()
+    if not raw:
+        return ""
+    try:
+        t = dt.datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return raw[:16].replace("T", " ")
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=dt.timezone.utc)
+    return t.astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def _is_new(added: str, job: dict) -> bool | None:
+    """이 작업을 시작한 뒤에 Zotero에 들어온 문헌이면 신규. 같은 날 앞 작업에서 저장한 문헌은 기존이다."""
+    if not added:
+        return None
+    start = job.get("created_at") or (job["date"] + " 00:00")
+    return added >= start
+
+
+def _refresh_new_flags(zot: Zotero, job: dict) -> int:
+    """이미 기록한 수집 단계의 신규·기존 표시를 다시 계산한다(예전 날짜 기준 판별을 바로잡는다)."""
+    st = (job.get("stages") or {}).get("collect")
+    if not st:
+        return 0
+    changed = 0
+    for a in st["artifacts"]:
+        if a.get("kind") != "zotero" or not a.get("ok"):
+            continue
+        try:
+            it = zot.find(a.get("item") or a["ref"])
+        except SourceError:
+            continue
+        if not it:
+            continue
+        added = _local_added(it)
+        new = _is_new(added, job)
+        if (a.get("added"), a.get("new")) != (added, new):
+            a.update(added=added, new=new, item=it["key"])
+            changed += 1
+    return changed
+
+
 def _zotero_artifacts(zot: Zotero, job: dict, citekeys: list[str]) -> tuple[list[dict], list[str]]:
     arts, msgs = [], []
     for ck in citekeys:
@@ -199,9 +244,9 @@ def _zotero_artifacts(zot: Zotero, job: dict, citekeys: list[str]) -> tuple[list
                 matched = pid
                 break
         label = f"{store.cite_short(p)}"
-        added = (it.get("data", {}).get("dateAdded") or "")[:10]
+        added = _local_added(it)
         arts.append({"kind": "zotero", "ref": p["citekey"] or it["key"], "label": label, "ok": True, "link": zotero_link(it["key"]),
-                     "added": added, "new": (added >= job["date"]) if added else None})
+                     "item": it["key"], "added": added, "new": _is_new(added, job)})
         msgs.append(f"- ✅ {p['citekey'] or it['key']} ({label})" + (f" ↔ {matched}" if matched else " (후보 목록에 없는 문헌)"))
     return arts, msgs
 
@@ -915,6 +960,12 @@ def sa_relink(
     located = sum(_locate_job(cfg, zot, j) for j in led.jobs.values() if j["mode"] == "find")
     if located:
         msg.append(f"원문 스크랩을 새로 만든 인용문: {located}개")
+    flags = sum(_refresh_new_flags(zot, j) for j in led.jobs.values())
+    if flags:
+        msg.append(f"Zotero 신규·기존 표시를 바로잡은 문헌: {flags}개")
+        for j in led.jobs.values():
+            if j["status"] == "finished":
+                store.write_weekly_note(cfg, led, store.week_monday(dt.date.fromisoformat(j["date"])))
     if job_id.strip():
         job = led.get(job_id)
         if job["mode"] != "find":

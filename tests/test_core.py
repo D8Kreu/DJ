@@ -366,3 +366,17 @@ def test_scanned_pdf_marked_or_ocred(tmp_path, monkeypatch):
     monkeypatch.setattr(fulltext, "ocr_pdf", lambda p, c: tmp_path / "scan_ocr.pdf")
     pages, extra = fulltext._read_pdf(tmp_path / "scan.pdf", tmp_path)
     assert extra == {"ocr_pdf": str(tmp_path / "scan_ocr.pdf")} and pages == PAGES * 2
+
+
+def test_new_vs_existing_uses_job_start_time_in_local_time():
+    import datetime as dt
+    item = {"data": {"dateAdded": "2026-11-24T23:10:05Z"}}
+    local = server._local_added(item)
+    expect = dt.datetime(2026, 11, 24, 23, 10, 5, tzinfo=dt.timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M")
+    assert local == expect
+    job = {"date": local[:10], "created_at": local}
+    assert server._is_new(local, job) is True
+    # 같은 날이라도 작업을 시작하기 전에 저장된 문헌은 기존
+    later = {"date": local[:10], "created_at": local[:11] + "23:59"}
+    assert server._is_new(local, later) is False
+    assert server._is_new("", job) is None
