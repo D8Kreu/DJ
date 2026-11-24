@@ -224,6 +224,30 @@ def zotero_link(key: str) -> str:
     return f"zotero://select/library/items/{key}"
 
 
+def zotero_pdf_link(attachment_key: str, page: int | None = None, annotation: str = "") -> str:
+    """Zotero에서 PDF를 그 쪽(과 하이라이트)으로 바로 여는 링크."""
+    q = []
+    if page:
+        q.append(f"page={page}")
+    if annotation:
+        q.append(f"annotation={annotation}")
+    return f"zotero://open-pdf/library/items/{attachment_key}" + ("?" + "&".join(q) if q else "")
+
+
+def zotero_attachment_for(zot: "Zotero", zotero_key: str, path: Path) -> str:
+    """Zotero 항목의 PDF 첨부 중 path와 같은 파일의 첨부 키. 못 찾으면 ''."""
+    try:
+        children = zot._get(f"/api/users/0/items/{zotero_key}/children", format="json").json()
+    except (SourceError, ValueError, AttributeError):
+        return ""
+    pdfs = [ch for ch in children if ch.get("data", {}).get("itemType") == "attachment" and ch.get("data", {}).get("contentType") == "application/pdf"]
+    for ch in pdfs:
+        name = ch.get("data", {}).get("filename") or ""
+        if name and name == path.name:
+            return ch["key"]
+    return pdfs[0]["key"] if len(pdfs) == 1 else ""
+
+
 # ======================================================================
 # Semantic Scholar
 # ======================================================================

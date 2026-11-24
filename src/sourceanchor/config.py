@@ -24,6 +24,9 @@ DEFAULTS: dict = {
     # 분야 프로필: 우선할 학술지와 약어 사전. 내장 "navigation", 없음은 ""
     "field": "navigation",
     "max_pdf_mb": 40,
+    # 스캔 PDF 문자 인식: "auto"면 OCRmyPDF가 설치돼 있을 때만 쓴다, "off"면 쓰지 않는다
+    "ocr": "auto",
+    "ocr_langs": "eng+kor",
     "papers_per_query": 10,
     # 워크플로우 정의: 이 단계가 모두 있어야 1회로 인정
     "stages": [

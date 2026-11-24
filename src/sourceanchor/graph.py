@@ -14,7 +14,7 @@ from pathlib import Path
 from .config import Config
 from .sources import zotero_link
 from .store import (
-    NEEDS_QUOTE, USER_MARK, VERDICTS, Ledger, cite_short, cited_keys, manuscript_stem, md, paper_key, safe_name,
+    NEEDS_QUOTE, USER_MARK, VERDICTS, Ledger, check_count, cite_short, cited_keys, manuscript_stem, md, paper_key, safe_name,
     topic_tag, write_job_note, write_note, ystr,
 )
 
@@ -163,6 +163,8 @@ def write_paper_note(cfg: Config, e: dict) -> Path:
         job, j = u["job"], u["judgment"]
         icon, ko = VERDICTS[j["verdict"]] if j else ("📎", "판정 없음")
         tag = " · 인용함" if u["cited"] else ""
+        if j and j.get("quote"):
+            tag += " · ✅ 원문 확인" if j.get("checked") else " · ⬜ 원문 미확인"
         if job.get("withdrawn"):
             tag += " · 원고 반영 취소"
         lines.append(f"### {icon} {ko}{tag} · [[{_note_stem(job)}]]")
@@ -210,7 +212,10 @@ def write_manuscript_note(cfg: Config, name: str, jobs: list[dict], idx: dict) -
         text = j.get("result") or j["sentence"]
         if j.get("withdrawn"):
             text = f"~~{text}~~"
-        lines.append(f"- **{rest or '문장'}** · [[{_note_stem(j)}]] · {status}")
+        keys = set(cited_keys(j))
+        ck, tot = check_count(j, [pid for pid, c in j["candidates"].items() if paper_key(c) in keys])
+        mark = (" · ✅ 원문 확인 " if ck == tot else " · ⬜ 원문 확인 ") + f"{ck}/{tot}" if tot else ""
+        lines.append(f"- **{rest or '문장'}** · [[{_note_stem(j)}]] · {status}{mark}")
         lines.append(f"    - {text}")
         if cited:
             lines.append("    - 인용: " + " · ".join(f"[[{s}]]" for s in cited))

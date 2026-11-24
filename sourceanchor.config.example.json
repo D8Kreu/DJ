@@ -9,6 +9,8 @@
   "sources": ["zotero", "semantic_scholar", "openalex"],
   "field": "navigation",
   "papers_per_query": 10,
+  "ocr": "auto",
+  "ocr_langs": "eng+kor",
   "weekly_cap": 10,
   "student_name": "홍길동",
   "course_weeks": {"2026-11-23": "12주차"},

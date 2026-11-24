@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import difflib
 import functools
+import json
 import logging
 from pathlib import Path
 from typing import Annotated, Literal
@@ -21,8 +22,10 @@ from . import __version__, docs, fulltext, graph, search, sources as src, store
 from .config import Config, ConfigError, load_config, require_vault
 from .fulltext import LEVEL_KO, page_ref
 from .sources import SourceError, Zotero, norm_doi, norm_title, zotero_link
+from .sources import zotero_attachment_for as src_mod_attachment
 from .store import LAYER_KO, NEEDS_QUOTE, VERDICTS, Ledger
 from .text import find_quote, load_profile, rank_passages, tokens, expand_query
+from .text import locate_quote as text_locate
 
 INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하는 '원문 문장과 쪽'을 찾아 주고, 이해가 안 되는 문장에는 읽는 순서를 만들어 준다.
 
@@ -32,6 +35,9 @@ INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하�
 국내 문헌: KISTI ScienceON MCP 같은 다른 검색 MCP로 찾은 논문은 sa_add(job_id, papers, source)로 같은 작업에 들여와 판정한다. 그 MCP가 준 값만 넘긴다.
 연결: sa_note에 이 문장이 다루는 개념 1~3개(concepts)를 넘기면 근거 노트가 논문 노트(Papers/)·원고 노트(Manuscripts/)·개념 노트(Concepts/)로 이어진다.
 원고에서 인용을 뺐으면 sa_withdraw로 산출을 취소한다(1회에서 빠진다). 노트 연결만 다시 만들 때는 sa_relink.
+원문 확인: 근거 노트에는 인용문마다 앞뒤 문맥(원문 스크랩), 원문을 그 쪽으로 여는 링크, '원문에서 직접 확인함' 체크박스가 들어간다.
+사용자가 체크하면 다음 호출 때 기록에 반영된다. Zotero PDF가 있으면 sa_highlight로 위치를 받아 Zotero MCP의 zotero_create_annotation으로
+하이라이트하고, 돌려받은 키를 다시 sa_highlight에 넘긴다. AI의 판정을 사실로 단정하지 말고 사용자가 원문에서 확인하도록 안내한다.
 
 역할 나누기: 검색어(영어 1~4개)는 Claude가 문장에서 핵심 주장을 뽑아 만든다. 한국어 문장이면 영어로 옮긴 문장(sentence_en)도 넘긴다.
 판정은 Claude가 구절만 보고 한다: supports(뒷받침) · partial(일부) · related(관련 있으나 뒷받침 안 함) · contradicts(반박) · cannot_assess(판단 불가).
@@ -52,7 +58,74 @@ RW = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=F
 def ctx() -> tuple[Config, Ledger, Zotero]:
     cfg = load_config()
     require_vault(cfg)
+    fulltext.OCR.update(mode=str(cfg.raw.get("ocr", "auto")), langs=str(cfg.raw.get("ocr_langs", "eng+kor")))
     return cfg, Ledger(cfg), Zotero(cfg.zotero_base)
+
+
+SRC_KEYS = ("origin", "attachment", "pdf_url", "ocr_pdf", "scanned")
+
+
+def _locate(cfg: Config, zot: Zotero | None, c: dict, j: dict, force: bool = False) -> bool:
+    """판정의 인용문이 원문 어디에 있는지(쪽, 원문 그대로의 문장, 앞뒤 문맥)와 원문 출처를 기록한다."""
+    if not j.get("quote"):
+        return False
+    old = j.get("src") or {}
+    need_att = bool(zot) and not old.get("attachment") and (
+        old.get("origin", "").startswith("Zotero PDF") or (c.get("zotero_key") and not old.get("zotero_tried")))
+    if j.get("loc") and old.get("origin") and not force and not need_att:
+        return False
+    t = fulltext.load(cfg.data_path, c.get("key", ""))
+    if not t:
+        return False
+    j["loc"] = text_locate(j["quote"], t.get("pages", [])) or j.get("loc") or {}
+    src = {k: t[k] for k in SRC_KEYS if t.get(k)}
+    if zot and src.get("origin", "").startswith("Zotero PDF") and not src.get("attachment") and c.get("zotero_key"):
+        name = src["origin"][len("Zotero PDF ("):].split(")")[0]
+        att = src_mod_attachment(zot, c["zotero_key"], Path(name))
+        if att:
+            src["attachment"] = att
+            t["attachment"] = att  # 캐시에도 적어 둔다
+            cp = cfg.data_path / "texts" / f"{c['key']}.json"
+            cp.write_text(json.dumps(t, ensure_ascii=False), encoding="utf-8")
+    if zot and c.get("zotero_key") and not src.get("attachment"):
+        _prefer_zotero_pdf(zot, c, j, src)
+    j["src"] = src
+    return True
+
+
+def _prefer_zotero_pdf(zot: Zotero, c: dict, j: dict, src: dict) -> None:
+    """공개 PDF·초록으로 판정했지만 그 뒤 Zotero에 PDF가 생긴 경우: Zotero PDF에서 인용문을 다시 찾아
+    찾으면 그 PDF의 첨부 키와 쪽으로 바꾼다(하이라이트를 그 PDF에 긋기 위해). 못 찾으면 그대로 둔다."""
+    try:
+        paths = zot.pdf_paths(c["zotero_key"], c.get("citekey", ""))
+    except (SourceError, RuntimeError, ValueError, AttributeError):
+        return
+    for path in paths:
+        try:
+            pages = fulltext.pdf_pages(path)
+        except Exception:
+            continue
+        loc = text_locate(j["quote"], pages)
+        if loc and all(s.get("page") for s in loc["segments"]):
+            att = src_mod_attachment(zot, c["zotero_key"], path)
+            if att:
+                src.update(attachment=att, zotero_pdf=path.name)
+                j["loc"] = loc
+                s0 = loc["segments"][0]
+                j["where"] = page_ref(s0.get("page"), s0.get("label"))
+                return
+    src["zotero_tried"] = store.now()
+
+
+def _locate_job(cfg: Config, zot: Zotero | None, job: dict, retry_zotero: bool = False) -> int:
+    n = 0
+    for pid, j in (job.get("judgments") or {}).items():
+        c = job["candidates"].get(pid)
+        if retry_zotero and j.get("src"):
+            j["src"].pop("zotero_tried", None)
+        if c and _locate(cfg, zot, c, j):
+            n += 1
+    return n
 
 
 def _save(cfg: Config, led: Ledger) -> dict:
@@ -161,6 +234,15 @@ def sa_status() -> str:
     oa_txt = ("✅" + (" (키 없음: 같은 IP의 공용 일일 한도를 나눠 씀. openalex.org/settings/api에서 무료 키를 직접 받아 openalex_api_key에 넣으세요)" if oa.get("shared") else " (개인 키)")) if oa.get("ok") else f"❌ {oa}"
     lines.append(f"- OpenAlex: {oa_txt}")
     lines.append(f"- Unpaywall: {'✅ 이메일 설정됨' if cfg.unpaywall_email else '⚪ 미설정(공개 원문을 조금 덜 찾음)'}")
+    ocr_mode = str(cfg.raw.get("ocr", "auto"))
+    exe = fulltext.ocr_available()
+    if ocr_mode == "off":
+        ocr_txt = "⚪ 꺼짐(설정 ocr: off)"
+    elif exe:
+        ocr_txt = f"✅ OCRmyPDF 사용 가능 · 언어 {cfg.raw.get('ocr_langs', 'eng+kor')} (스캔 PDF에 글자층을 입혀 읽음)"
+    else:
+        ocr_txt = "⚪ OCRmyPDF 없음(선택). 스캔 PDF는 자동 대조하지 못하고 '직접 확인'으로 표시합니다."
+    lines.append(f"- OCR: {ocr_txt}")
     try:
         prof = load_profile(cfg.field)
         lines.append(f"- 분야 프로필: `{cfg.field or '없음'}` ({prof['label']}) · 학술지 {len(prof['venues'])}개, 약어 {len(prof['synonyms'])}개")
@@ -449,7 +531,13 @@ def sa_judge(
                 continue
             level = t["level"]
             where = page_ref(res.get("page"), res.get("label"))
+        old = job["judgments"].get(pid) or {}
         job["judgments"][pid] = {"verdict": jd.verdict, "quote": quote, "reason": jd.reason.strip(), "level": level, "where": where, "at": store.now()}
+        if quote and old.get("quote") == quote:  # 같은 인용문이면 사용자 확인·하이라이트는 유지
+            for k in ("checked", "checked_at", "highlights"):
+                if old.get(k):
+                    job["judgments"][pid][k] = old[k]
+        _locate(cfg, None, c, job["judgments"][pid], force=True)
         icon, ko = VERDICTS[jd.verdict]
         warn = " · ⚠️ 초록만 보고 내린 판정" if level == "abstract" and jd.verdict in ("supports", "contradicts") else ""
         ok_lines.append(f"- {icon} {pid} {ko} · {store.cite_short(c)}" + (f" · {LEVEL_KO.get(level, '')} {where}" if where else "") + warn)
@@ -487,6 +575,7 @@ def sa_note(
         return "오류: 아직 판정이 없습니다. sa_judge를 먼저 부르세요."
     if concepts:
         job["concepts"] = _clean_concepts(concepts)
+    _locate_job(cfg, zot, job)
     lines = [f"## {job['id']} · 정리"]
     if citekeys:
         arts, msgs = _zotero_artifacts(zot, job, citekeys)
@@ -503,6 +592,9 @@ def sa_note(
     lines.append(graph.summary_line(cfg, r) + (" · 개념: " + ", ".join(job["concepts"]) if job.get("concepts") else ""))
     if not job.get("concepts"):
         lines.append("💡 concepts(이 문장의 개념 1~3개)를 넘기면 개념 노트로도 이어집니다.")
+    ck, tot = store.check_count(job)
+    lines.append(f"원문 스크랩: 인용문 {tot}개의 앞뒤 문맥과 원문 여는 링크를 노트에 넣었습니다. 사용자가 원문과 대조한 뒤 체크박스에 표시합니다(현재 {ck}/{tot}).")
+    lines.append(f"(선택) Zotero PDF에 인용문 하이라이트: sa_highlight(job_id='{job['id']}')로 하이라이트할 위치를 받으세요.")
     if not citekeys:
         lines.append("⚠️ Zotero 수집을 기록하지 않았습니다. 저장한 문헌이 있으면 citekeys와 함께 다시 부르세요(수집 단계가 없으면 1회로 인정되지 않습니다).")
     lines.append(f"다음: 원고에 넣은 문장(인용 번호 포함)을 sa_finish(job_id='{job['id']}', output='…')로 기록하세요.")
@@ -739,6 +831,76 @@ def sa_withdraw(
     return f"**{job['id']}** 산출 취소 · 1회에서 뺐습니다 ({reason.strip()}).\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]"
 
 
+class Highlight(BaseModel):
+    paper: str = Field(description="후보 ID. 예: 'P1'")
+    annotation_key: str = Field(description="Zotero MCP의 zotero_create_annotation이 돌려준 하이라이트(주석) 키")
+    page: int | None = Field(default=None, description="하이라이트한 PDF 쪽(1부터)")
+
+
+@mcp.tool(name="sa_highlight", annotations=RW)
+@guarded
+def sa_highlight(
+    job_id: Annotated[str, Field(description="근거 찾기 작업 ID")],
+    highlights: Annotated[list[Highlight], Field(description="만든 하이라이트. 비우면 하이라이트할 위치 목록만 돌려준다")] = [],
+    all_quotes: Annotated[bool, Field(description="참이면 인용한 문헌뿐 아니라 인용문이 있는 모든 판정을 대상으로 한다")] = False,
+) -> str:
+    """Zotero PDF에 인용문을 하이라이트하는 일을 돕는다. 두 번 부른다.
+
+    1) highlights 없이: 인용한 문헌마다 Zotero 첨부 키 · 쪽 · 원문 그대로의 문장을 돌려준다.
+       Claude는 그 값으로 Zotero MCP의 zotero_create_annotation(attachment_key, page, text, comment)을 부른다.
+    2) highlights와 함께: 만든 하이라이트 키를 기록하고, 근거 노트의 '원문 열기' 링크가 그 하이라이트로 바로 열리게 한다.
+    """
+    cfg, led, zot = ctx()
+    job = led.get(job_id)
+    if job["mode"] != "find":
+        return "오류: 근거 찾기 작업에만 쓴다."
+    _locate_job(cfg, zot, job, retry_zotero=not highlights)
+    if highlights:
+        done = []
+        for h in highlights:
+            pid = h.paper.strip().upper()
+            j = job["judgments"].get(pid)
+            if not j:
+                done.append(f"- ❌ {pid}: 판정이 없습니다.")
+                continue
+            hs = [x for x in (j.get("highlights") or []) if x.get("key") != h.annotation_key.strip()]
+            j["highlights"] = hs + [{"key": h.annotation_key.strip(), "page": h.page, "at": store.now()}]
+            done.append(f"- ✅ {pid}: 하이라이트 {h.annotation_key.strip()} 기록")
+        path = store.write_job_note(cfg, job)
+        _save(cfg, led)
+        return "\n".join([f"## {job['id']} · 하이라이트 기록", *done, f"근거 노트 [[{path.stem}]]의 '원문 열기'가 이제 하이라이트로 바로 열립니다."])
+    keys = set(store.cited_keys(job))
+    targets = [(pid, j) for pid, j in job["judgments"].items() if j.get("quote") and (all_quotes or store.paper_key(job["candidates"][pid]) in keys)]
+    if not targets:
+        return "하이라이트할 인용문이 없습니다. 인용한 문헌(sa_note의 citekeys)에 인용문이 있는 판정이 있어야 합니다. 모든 판정을 보려면 all_quotes=true."
+    lines = [f"## {job['id']} · Zotero 하이라이트할 위치", f"문장: “{job['sentence']}”", ""]
+    todo = 0
+    for pid, j in targets:
+        c = job["candidates"][pid]
+        src = j.get("src") or {}
+        segs = (j.get("loc") or {}).get("segments") or []
+        head = f"### {pid} · {store.cite_short(c)}"
+        if src.get("attachment") and segs and all(s.get("page") for s in segs):
+            lines.append(head)
+            for s in segs:
+                todo += 1
+                lines.append(f"- zotero_create_annotation(attachment_key='{src['attachment']}', page={s['page']}, text=“{s['text']}”, "
+                             f"comment='SourceAnchor {job['id']} {pid}: {job['sentence'][:50]}')")
+        elif src.get("ocr_pdf") and c.get("zotero_key"):
+            lines += [head, f"- 스캔 PDF를 OCR한 사본이 있습니다. 먼저 zotero_attach_file(item_key='{c['zotero_key']}', file_path='{src['ocr_pdf']}')로 붙인 뒤 sa_highlight를 다시 부르세요."]
+        elif src.get("pdf_url") and c.get("zotero_key"):
+            lines += [head, f"- Zotero에 PDF가 없습니다(공개 PDF로 읽음). zotero_attach_file(item_key='{c['zotero_key']}', url='{src['pdf_url']}')로 붙인 뒤 sa_highlight를 다시 부르세요."]
+        elif j.get("level") in ("abstract", "snippet"):
+            lines += [head, f"- {LEVEL_KO.get(j['level'])}에서 찾은 인용문이라 PDF 하이라이트를 할 수 없습니다. 근거 노트의 스크랩과 DOI 원문으로 확인하세요."]
+        else:
+            lines += [head, "- Zotero PDF 첨부를 찾지 못했습니다. Zotero에 PDF를 붙인 뒤 다시 부르세요."]
+    if todo:
+        lines += ["", f"하이라이트 {todo}개를 만든 뒤, 돌려받은 키로 sa_highlight(job_id='{job['id']}', highlights=[{{paper:'P1', annotation_key:'…', page:…}}, …])를 부르세요.",
+                  "text는 PDF 글자층에서 찾으므로 위 문장을 그대로 넘깁니다. 찾지 못하면 그 하이라이트는 건너뛰고 사용자에게 알립니다."]
+    _save(cfg, led)
+    return "\n".join(lines)
+
+
 @mcp.tool(name="sa_relink", annotations=RW)
 @guarded
 def sa_relink(
@@ -748,8 +910,11 @@ def sa_relink(
 ) -> str:
     """기록에서 노트 사이 연결을 다시 만든다: 근거 노트 ↔ 논문 노트(Papers/) ↔ 원고 노트(Manuscripts/) ↔ 개념 노트(Concepts/).
     단계나 횟수는 바꾸지 않는다. job_id와 concepts를 주면 그 작업의 개념을 바꾼 뒤 다시 만든다."""
-    cfg, led, _ = ctx()
+    cfg, led, zot = ctx()
     msg = []
+    located = sum(_locate_job(cfg, zot, j) for j in led.jobs.values() if j["mode"] == "find")
+    if located:
+        msg.append(f"원문 스크랩을 새로 만든 인용문: {located}개")
     if job_id.strip():
         job = led.get(job_id)
         if job["mode"] != "find":

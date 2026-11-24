@@ -92,8 +92,57 @@ def _usable(pages: list[dict]) -> bool:
     return sum(len(p["text"]) for p in pages) > 1500
 
 
+def _looks_scanned(pages: list[dict]) -> bool:
+    """쪽은 있는데 글자가 거의 없으면 스캔(이미지) PDF로 본다."""
+    return bool(pages) and sum(len(p["text"]) for p in pages) < 80 * len(pages)
+
+
+# ---------- OCR (선택) ----------
+OCR = {"mode": "auto", "langs": "eng+kor"}  # 서버가 설정에서 채운다
+
+
+def ocr_available() -> str:
+    """OCRmyPDF 실행 파일 경로. 없으면 ''."""
+    import shutil
+
+    return shutil.which("ocrmypdf") or ""
+
+
+def ocr_pdf(path: Path, cache_dir: Path) -> Path | None:
+    """스캔 PDF에 글자층을 입힌 사본을 만든다(OCRmyPDF). 원본은 건드리지 않는다. 실패하거나 설치돼 있지 않으면 None."""
+    import subprocess
+
+    exe = ocr_available()
+    if OCR["mode"] == "off" or not exe:
+        return None
+    out = cache_dir / "ocr" / f"{hashlib.sha1(str(path).encode()).hexdigest()[:16]}.pdf"
+    if out.is_file():
+        return out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    for langs in dict.fromkeys([OCR["langs"], "eng"]):
+        try:
+            r = subprocess.run([exe, "--skip-text", "-l", langs, "--output-type", "pdf", str(path), str(out)],
+                               capture_output=True, timeout=900)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if r.returncode == 0 and out.is_file():
+            return out
+    return None
+
+
+def _read_pdf(path: Path, cache_dir: Path) -> tuple[list[dict], dict]:
+    """PDF 쪽 목록과 부가 정보. 글자층이 없으면 OCR을 시도한다."""
+    pages = pdf_pages(path)
+    if _usable(pages) or not _looks_scanned(pages):
+        return pages, {}
+    done = ocr_pdf(path, cache_dir)
+    if done:
+        return pdf_pages(done), {"ocr_pdf": str(done)}
+    return pages, {"scanned": str(path)}
+
+
 def acquire(p: dict, cache_dir: Path, zot: Zotero | None, email: str = "", max_mb: int = 40, refresh: bool = False) -> dict:
-    """{level, origin, pages}. cache_dir/<key>.json에 저장한다."""
+    """{level, origin, pages, (attachment|pdf_url|ocr_pdf|scanned)}. cache_dir/<key>.json에 저장한다."""
     key = paper_key(p)
     cpath = cache_dir / "texts" / f"{key}.json"
     if cpath.is_file() and not refresh:
@@ -102,14 +151,20 @@ def acquire(p: dict, cache_dir: Path, zot: Zotero | None, email: str = "", max_m
         if cached.get("level") == "fulltext" or not p.get("zotero_key"):
             return cached
     result = {"level": "none", "origin": "", "pages": []}
+    scanned = ""
     # 1) Zotero PDF
     if zot and p.get("zotero_key"):
         try:
             for path in zot.pdf_paths(p["zotero_key"], p.get("citekey", "")):
-                pages = pdf_pages(path)
+                pages, extra = _read_pdf(path, cache_dir)
                 if _usable(pages):
-                    result = {"level": "fulltext", "origin": f"Zotero PDF ({path.name})", "pages": pages}
+                    from .sources import zotero_attachment_for
+
+                    ocr = " · OCR" if extra.get("ocr_pdf") else ""
+                    result = {"level": "fulltext", "origin": f"Zotero PDF ({path.name}){ocr}", "pages": pages,
+                              "attachment": zotero_attachment_for(zot, p["zotero_key"], path), **extra}
                     break
+                scanned = scanned or extra.get("scanned", "")
         except (SourceError, RuntimeError, ValueError):
             pass
     # 2) 공개 PDF
@@ -123,12 +178,14 @@ def acquire(p: dict, cache_dir: Path, zot: Zotero | None, email: str = "", max_m
             dest = cache_dir / "pdf" / f"{hashlib.sha1(url.encode()).hexdigest()[:16]}.pdf"
             if dest.is_file() or _download(url, dest, max_mb):
                 try:
-                    pages = pdf_pages(dest)
+                    pages, extra = _read_pdf(dest, cache_dir)
                 except Exception:
                     continue
                 if _usable(pages):
-                    result = {"level": "fulltext", "origin": f"공개 원문 {url}", "pages": pages}
+                    ocr = " · OCR" if extra.get("ocr_pdf") else ""
+                    result = {"level": "fulltext", "origin": f"공개 원문 {url}{ocr}", "pages": pages, "pdf_url": url, "pdf_path": str(dest), **extra}
                     break
+                scanned = scanned or extra.get("scanned", "")
     # 3) 본문 발췌
     if result["level"] == "none" and p.get("snippets"):
         result = {
@@ -142,6 +199,9 @@ def acquire(p: dict, cache_dir: Path, zot: Zotero | None, email: str = "", max_m
             result = {"level": "abstract", "origin": "초록", "pages": []}
         if result["level"] in ("abstract", "snippet"):
             result["pages"] = [{"page": None, "label": "초록", "text": p["abstract"]}] + result["pages"]
+    if scanned and result["level"] != "fulltext":
+        # 스캔 PDF인데 OCR을 못 했다: 사용자가 직접 확인해야 한다는 표시를 남긴다
+        result["scanned"] = scanned
     cpath.parent.mkdir(parents=True, exist_ok=True)
     cpath.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
     return result

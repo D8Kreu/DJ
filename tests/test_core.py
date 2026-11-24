@@ -266,7 +266,7 @@ def test_paper_manuscript_concept_notes_link_jobs(env):
     base = env / "14. SourceAnchor"
     paper = (base / "Papers" / "@hauschildPrecise2021.md").read_text(encoding="utf-8")
     # 같은 논문을 쓴 두 작업이 한 논문 노트로 모인다
-    assert paper.count("인용함 · [[") == 2 and "type: sa-paper" in paper and "zotero://select/library/items/AAAA1111" in paper
+    assert paper.count("인용함 · ⬜ 원문 미확인 · [[") == 2 and "type: sa-paper" in paper and "zotero://select/library/items/AAAA1111" in paper
     assert "topic/LEO-정밀궤도결정" in paper and "[[무결성 감시]]" in paper
     ev = next((base / "Evidence").glob("*J02*.md")).read_text(encoding="utf-8")
     assert 'manuscript: "[[JANT 2026]]"' in ev and '- "[[@hauschildPrecise2021]]"' in ev and "[[@hauschildPrecise2021|📄]]" in ev
@@ -317,3 +317,52 @@ def test_log_line_keeps_full_output_sentence(env):
     cfg = server.load_config()
     line = server.store.log_line(cfg, server.Ledger(cfg).jobs[jid])
     assert f'"{long}" 반영' in line and "…" not in line.split("산출:")[1]
+
+
+# ---------- 원문 확인(스크랩·체크·하이라이트·OCR) ----------
+def test_locate_quote_gives_original_text_page_and_context():
+    from sourceanchor.text import locate_quote
+    r = locate_quote("we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information", PAGES)
+    seg = r["segments"][0]
+    assert seg["page"] == 2 and "broadcast ephemerides as the sole source" in seg["text"] and "\n" not in seg["text"]
+    assert "==we revisit the use of broadcast ephemerides" in r["context"] and "technically lean" in r["context"]
+
+
+def test_scrap_checkbox_roundtrip_and_highlight(env):
+    jid, _ = _run_job("LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다고 알려져 있다.", "I장 첫째 문단 셋째 문장",
+                      "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [6].", ["LEO 정밀궤도결정"])
+    base = env / "14. SourceAnchor"
+    ev = next((base / "Evidence").glob("*.md"))
+    text = ev.read_text(encoding="utf-8")
+    assert "[!quote] 원문 스크랩 · p. 420 (PDF 2쪽)" in text and "==we revisit" in text
+    assert "- [ ] 원문에서 이 문장을 직접 확인함 ^check-p1" in text and 'quotes_checked: "0/1"' in text
+    # 사용자가 Obsidian에서 체크한다
+    ev.write_text(text.replace("- [ ] 원문에서 이 문장을 직접 확인함", "- [x] 원문에서 이 문장을 직접 확인함"), encoding="utf-8")
+    server.sa_relink()
+    cfg = server.load_config()
+    job = server.Ledger(cfg).jobs[jid]
+    assert job["judgments"]["P1"]["checked"] is True
+    text = ev.read_text(encoding="utf-8")
+    assert "- [x] 원문에서 이 문장을 직접 확인함" in text and 'quotes_checked: "1/1"' in text
+    assert "✅ 원문 확인 1/1" in (base / "Manuscripts" / "JANT 2026.md").read_text(encoding="utf-8")
+    # 하이라이트: 첨부가 없으면 위치 대신 안내, 첨부가 있으면 위치와 기록
+    assert "Zotero PDF 첨부를 찾지 못했습니다" in server.sa_highlight(jid)
+    led = server.Ledger(cfg)
+    led.jobs[jid]["judgments"]["P1"]["src"]["attachment"] = "ATT12345"
+    led.save()
+    plan = server.sa_highlight(jid)
+    assert "attachment_key='ATT12345', page=2" in plan and "broadcast ephemerides as the sole source" in plan
+    server.sa_highlight(jid, [server.Highlight(paper="P1", annotation_key="ANN99999", page=2)])
+    text = ev.read_text(encoding="utf-8")
+    assert "zotero://open-pdf/library/items/ATT12345?page=2&annotation=ANN99999" in text and "- [x]" in text
+
+
+def test_scanned_pdf_marked_or_ocred(tmp_path, monkeypatch):
+    blank = [{"page": i, "label": "", "text": ""} for i in range(1, 4)]
+    monkeypatch.setattr(fulltext, "pdf_pages", lambda p: blank if str(p).endswith("scan.pdf") else PAGES * 2)
+    monkeypatch.setattr(fulltext, "ocr_available", lambda: "")
+    pages, extra = fulltext._read_pdf(tmp_path / "scan.pdf", tmp_path)
+    assert extra == {"scanned": str(tmp_path / "scan.pdf")}
+    monkeypatch.setattr(fulltext, "ocr_pdf", lambda p, c: tmp_path / "scan_ocr.pdf")
+    pages, extra = fulltext._read_pdf(tmp_path / "scan.pdf", tmp_path)
+    assert extra == {"ocr_pdf": str(tmp_path / "scan_ocr.pdf")} and pages == PAGES * 2

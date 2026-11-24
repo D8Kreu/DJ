@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .config import Config
 from .fulltext import LEVEL_KO, page_ref
-from .sources import norm_doi, norm_title, zotero_link
+from .sources import norm_doi, norm_title, zotero_link, zotero_pdf_link
 
 USER_MARK = "%% ↓ 여기부터는 직접 쓰는 메모입니다. SourceAnchor가 덮어쓰지 않습니다. %%"
 
@@ -276,9 +276,47 @@ def cited_keys(job: dict) -> list[str]:
     return [paper_key(c) for c in job["candidates"].values() if c.get("citekey") and c["citekey"] in refs]
 
 
+CHECK_RE = re.compile(r"^\s*- \[([ xX])\] .*\^check-([a-z0-9]+)\s*$", re.M)
+
+
+def read_checks(cfg: Config, job: dict) -> int:
+    """근거 노트의 '원문에서 확인함' 체크박스를 읽어 판정 기록에 반영한다. 바뀐 개수를 돌려준다."""
+    if not job.get("note"):
+        return 0
+    path = cfg.vault_path / job["note"]
+    if not path.is_file():
+        return 0
+    text = path.read_text(encoding="utf-8").split(USER_MARK, 1)[0]
+    changed = 0
+    for mark, pid in CHECK_RE.findall(text):
+        j = (job.get("judgments") or {}).get(pid.upper())
+        if not j:
+            continue
+        on = mark.lower() == "x"
+        if bool(j.get("checked")) != on:
+            j["checked"] = on
+            j["checked_at"] = now() if on else ""
+            changed += 1
+    return changed
+
+
+def quoted(job: dict) -> dict:
+    """인용문이 있는 판정만."""
+    return {pid: j for pid, j in (job.get("judgments") or {}).items() if j.get("quote")}
+
+
+def check_count(job: dict, pids: list[str] | None = None) -> tuple[int, int]:
+    q = quoted(job)
+    if pids is not None:
+        q = {p: j for p, j in q.items() if p in pids}
+    return sum(1 for j in q.values() if j.get("checked")), len(q)
+
+
 def write_job_note(cfg: Config, job: dict, stems: dict | None = None) -> Path:
-    """stems(paper_key → 논문 노트 이름)를 주면 논문·원고·개념 노트로 가는 링크를 단다."""
+    """stems(paper_key → 논문 노트 이름)를 주면 논문·원고·개념 노트로 가는 링크를 단다.
+    쓰기 전에 사용자가 체크한 '원문에서 확인함'을 먼저 읽어 들여 잃지 않는다."""
     stems = stems or {}
+    read_checks(cfg, job)
     path = cfg.vault_path / job["note"] if job.get("note") else job_note_path(cfg, job)
     job["note"] = rel(cfg, path)
     counts = verdict_counts(job)
@@ -300,6 +338,8 @@ def write_job_note(cfg: Config, job: dict, stems: dict | None = None) -> Path:
         fm.append("withdrawn: true")
     if job["mode"] == "find":
         fm += [f"supports: {counts.get('supports', 0)}", f"partial: {counts.get('partial', 0)}", f"contradicts: {counts.get('contradicts', 0)}"]
+        ck, tot = check_count(job)
+        fm.append(f"quotes_checked: {ystr(f'{ck}/{tot}')}")
         if job.get("manuscript"):
             fm.append(f"manuscript: {ystr('[[' + manuscript_stem(job['manuscript']) + ']]')}")
         if job.get("target"):
@@ -361,10 +401,10 @@ def _find_body(job: dict, stems: dict | None = None) -> list[str]:
         p = job["candidates"][pid]
         icon, ko = VERDICTS[j["verdict"]]
         lines += ["", f"### {icon} {ko} · {pid}", paper_line(p, stems.get(paper_key(p), "")), f"- 근거 수준: {LEVEL_KO.get(j.get('level', ''), j.get('level', ''))}" + (f" · {j['where']}" if j.get("where") else "")]
-        if j.get("quote"):
-            lines += ["", f"> {j['quote']}"]
         if j.get("reason"):
-            lines += ["", f"- 이유: {j['reason']}"]
+            lines += [f"- 이유: {j['reason']}"]
+        if j.get("quote"):
+            lines += [""] + scrap_block(p, j, pid)
     rest = [pid for pid in job["candidates"] if pid not in js]
     if rest:
         lines += ["", "## 판정하지 않은 후보", ""]
@@ -372,6 +412,49 @@ def _find_body(job: dict, stems: dict | None = None) -> list[str]:
             p = job["candidates"][pid]
             lines.append(f"- {pid} · {paper_line(p, stems.get(paper_key(p), ''))} · {LEVEL_KO.get(p.get('level', ''), '')}")
     return lines
+
+
+SRC_KO = {"zotero": "Zotero PDF", "oa": "공개 PDF", "snippet": "본문 발췌", "abstract": "초록"}
+
+
+def source_kind(j: dict) -> str:
+    src = j.get("src") or {}
+    origin = src.get("origin", "")
+    kind = "zotero" if origin.startswith("Zotero PDF") else "oa" if origin.startswith("공개 원문") else j.get("level", "")
+    label = SRC_KO.get(kind, LEVEL_KO.get(kind, kind))
+    return label + (" · OCR로 읽음" if src.get("ocr_pdf") else "")
+
+
+def scrap_block(p: dict, j: dict, pid: str) -> list[str]:
+    """원문 스크랩: 인용문 앞뒤 문맥, 원문을 그 쪽으로 여는 링크, 사용자가 직접 확인했는지 체크박스."""
+    loc = j.get("loc") or {}
+    src = j.get("src") or {}
+    segs = loc.get("segments") or []
+    page = next((s.get("page") for s in segs if s.get("page")), None)
+    head = f"> [!quote] 원문 스크랩 · {j.get('where') or '쪽 없음'} · {source_kind(j)}"
+    body = loc.get("context") or f"=={j['quote']}=="
+    out = [head, f"> {body}"]
+    if j.get("level") == "abstract":
+        out.append("> *(초록에서 찾은 문장입니다. 본문의 세부 내용은 원문에서 확인하세요.)*")
+    links = []
+    hl = (j.get("highlights") or [{}])[0]
+    if src.get("attachment"):
+        links.append(f"[Zotero에서 {'p. ' + str(page) if page else 'PDF'} 열기{' (하이라이트)' if hl.get('key') else ''}]({zotero_pdf_link(src['attachment'], page, hl.get('key', ''))})")
+    elif src.get("pdf_url"):
+        links.append(f"[공개 PDF {'p. ' + str(page) if page else ''} 열기]({src['pdf_url']}{'#page=' + str(page) if page else ''})")
+    if p.get("doi"):
+        links.append(f"[DOI 원문](https://doi.org/{p['doi']})")
+    if p.get("zotero_key") and not src.get("attachment"):
+        links.append(f"[Zotero 항목]({zotero_link(p['zotero_key'])})")
+    if links:
+        out.append("- 원문 열기: " + " · ".join(links))
+    if hl.get("key"):
+        out.append(f"- Zotero 하이라이트: ✅ {len(j.get('highlights') or [])}개")
+    if src.get("scanned") and not src.get("ocr_pdf"):
+        out.append("- ⚠️ PDF가 스캔 이미지라 본문과 자동 대조하지 못했습니다(OCRmyPDF를 설치하면 자동으로 읽습니다). 원문에서 직접 확인하세요.")
+    when = f" ({j['checked_at']})" if j.get("checked") and j.get("checked_at") else ""
+    out.append(f"- [{'x' if j.get('checked') else ' '}] 원문에서 이 문장을 직접 확인함{when} ^check-{pid.lower()}")
+    return out
 
 
 def _study_body(job: dict, stems: dict | None = None) -> list[str]:

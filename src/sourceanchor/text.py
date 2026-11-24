@@ -194,3 +194,80 @@ def find_quote(quote: str, pages: list[dict]) -> dict:
         if off <= first:
             page = pg
     return {"found": True, "page": page.get("page") if page else None, "label": page.get("label") if page else None}
+
+
+def _skeleton_map(text: str) -> tuple[str, list[int]]:
+    """skeleton()과 같은 글자열과, 그 글자마다 원문에서의 위치."""
+    out, idx = [], []
+    for i, ch in enumerate(text):
+        for c in nfkc(ch).lower():
+            if c.isalnum():
+                out.append(c)
+                idx.append(i)
+    return "".join(out), idx
+
+
+def _clean_span(s: str) -> str:
+    """원문 조각을 사람이 읽고 PDF에서 검색할 수 있게: 줄 끝 하이픈을 잇고 공백을 하나로."""
+    s = re.sub(r"(\w)-\s*\n\s*(\w)", r"\1\2", s)
+    return " ".join(s.split())
+
+
+SENT_END = re.compile(r"(?<=[.!?。])\s+|(?<=다\.)\s*")
+
+
+def locate_quote(quote: str, pages: list[dict], context_sentences: int = 1) -> dict | None:
+    """인용문이 원문 어디에 있는지 사람이 확인할 수 있게 돌려준다.
+
+    {segments: [{page, label, text}], context: '앞 문장 ==인용== 뒷 문장'}
+    segments의 text는 원문 그대로(줄바꿈·하이픈만 정리)라 PDF 하이라이트 검색에 쓸 수 있다.
+    """
+    parts = [skeleton(p) for p in ELLIPSIS.split(quote or "")]
+    parts = [p for p in parts if p]
+    if not parts:
+        return None
+    sk, owner = "", []  # owner[i] = (page index, 원문 위치)
+    for pi, pg in enumerate(pages):
+        s, idx = _skeleton_map(pg.get("text") or "")
+        sk += s
+        owner += [(pi, j) for j in idx]
+    pos, hits = 0, []
+    for p in parts:
+        i = sk.find(p, pos)
+        if i < 0:
+            return None
+        hits.append((i, i + len(p) - 1))
+        pos = i + len(p)
+    segments = []
+    for a, b in hits:
+        pa, sa = owner[a]
+        pb, eb = owner[b]
+        if pa == pb:
+            segments.append((pa, sa, eb + 1))
+        else:  # 쪽을 넘어가는 조각은 쪽마다 나눈다
+            segments.append((pa, sa, len(pages[pa].get("text") or "")))
+            segments.append((pb, 0, eb + 1))
+    out = [{"page": pages[pi].get("page"), "label": pages[pi].get("label"), "text": _clean_span((pages[pi].get("text") or "")[s:e])}
+           for pi, s, e in segments]
+    # 문맥: 첫 조각이 있는 쪽에서 앞뒤 문장을 붙이고 인용 부분을 ==…==로 표시한다
+    pi = segments[0][0]
+    raw = pages[pi].get("text") or ""
+    same = [(s, e) for p2, s, e in segments if p2 == pi]
+    start, end = same[0][0], same[-1][1]
+    bounds = [0] + [m.end() for m in SENT_END.finditer(raw)] + [len(raw)]
+    before = [x for x in bounds if x <= start]
+    after = [x for x in bounds if x >= end]
+    c0 = before[-1 - context_sentences] if len(before) > context_sentences else 0
+    c1 = after[min(context_sentences, len(after) - 1)] if after else len(raw)
+    c0, c1 = max(c0, start - 350), min(c1, end + 350)
+    pieces, cur = [], c0
+    for s, e in same:
+        pieces += [_clean_span(raw[cur:s]), "==" + _clean_span(raw[s:e]) + "=="]
+        cur = e
+    pieces.append(_clean_span(raw[cur:c1]))
+    context = re.sub(r"\s+([,.;:)])", r"\1", " ".join(x for x in pieces if x))
+    if c0 > 0:
+        context = "… " + context
+    if c1 < len(raw):
+        context += " …"
+    return {"segments": out, "context": context}

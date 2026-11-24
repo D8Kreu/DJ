@@ -101,7 +101,8 @@ SourceAnchor가 더하는 것:
 | `sa_note` | 작업 ID, 고른 문헌, 개념(선택) | Obsidian 근거 노트, 논문·원고·개념 노트 연결 |
 | `sa_finish` | 작업 ID, 결과(원고에 반영한 문장, 공부 노트) | 실행 마무리, 주간 일지 한 줄 |
 | `sa_withdraw` | 작업 ID, 이유 | 산출 취소, 1회에서 제외 |
-| `sa_relink` | 작업 ID·개념·원고 위치(선택) | 논문 노트(Papers/)·원고 노트(Manuscripts/)·개념 노트(Concepts/)와 그래프뷰 색 그룹을 기록에서 다시 만듦 |
+| `sa_relink` | 작업 ID·개념·원고 위치(선택) | 논문 노트(Papers/)·원고 노트(Manuscripts/)·개념 노트(Concepts/)와 그래프뷰 색 그룹을 기록에서 다시 만듦, 사용자가 체크한 원문 확인을 반영 |
+| `sa_highlight` | 작업 ID, (만든 하이라이트 키) | Zotero 하이라이트할 첨부 키·쪽·원문 문장 / 하이라이트 키 기록 → 노트 링크가 하이라이트로 열림 |
 | `sa_weekly_log` | 주, docx 내보내기 여부 | 수업 양식 주간 일지 |
 | `sa_sources` | 출처 켜기·끄기, 분야 프로필 저장 | 설정 결과 |
 
