@@ -83,7 +83,7 @@ def gather(cfg: Config, zot: Zotero | None, queries: list[str], year_from: int |
                 for i, p in enumerate(zot.search(q, limit=n)):
                     pool.add(p, "zotero", i)
                     cnt += 1
-            except SourceError as e:
+            except (SourceError, ValueError, KeyError, TypeError, AttributeError) as e:  # 응답 형식이 달라도 다른 출처는 계속
                 err = str(e)
                 break
         report.append(("Zotero", cnt, err))
@@ -97,7 +97,7 @@ def gather(cfg: Config, zot: Zotero | None, queries: list[str], year_from: int |
                 for i, p in enumerate(src.s2_snippets(q, cfg.s2_api_key, n, years)):
                     pool.add(p, "s2_snippet", i)
                     cnt += 1
-            except SourceError as e:
+            except (SourceError, ValueError, KeyError, TypeError, AttributeError) as e:  # 응답 형식이 달라도 다른 출처는 계속
                 err = str(e)  # 한 검색어가 막혀도 나머지 검색어는 계속 찾는다
                 continue
         report.append(("Semantic Scholar", cnt, err))
@@ -108,7 +108,7 @@ def gather(cfg: Config, zot: Zotero | None, queries: list[str], year_from: int |
                 for i, p in enumerate(src.oa_search(q, cfg.openalex_api_key, n, oa_filters)):
                     pool.add(p, "openalex", i)
                     cnt += 1
-            except SourceError as e:
+            except (SourceError, ValueError, KeyError, TypeError, AttributeError) as e:  # 응답 형식이 달라도 다른 출처는 계속
                 err = str(e)
                 break
         report.append(("OpenAlex", cnt, err))

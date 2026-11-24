@@ -241,7 +241,7 @@ def _s2_paper(p: dict) -> dict:
     return {
         "doi": norm_doi(ext.get("DOI", "")),
         "title": p.get("title") or "",
-        "authors": [a.get("name", "").split()[-1] for a in (p.get("authors") or []) if a.get("name")],
+        "authors": [n.split()[-1] for n in (a.get("name", "") if isinstance(a, dict) else str(a) for a in (p.get("authors") or [])) if n.strip()],
         "year": p.get("year"),
         "venue": p.get("venue") or "",
         "abstract": p.get("abstract") or "",

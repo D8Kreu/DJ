@@ -143,18 +143,67 @@ def missing_stages(cfg: Config, job: dict) -> list[str]:
     return miss
 
 
+SOURCE_KO = {"zotero": "Zotero", "s2": "Semantic Scholar", "s2_snippet": "Semantic Scholar", "openalex": "OpenAlex"}
+
+
+def _short(s: str, n: int = 50) -> str:
+    s = " ".join(str(s).split())
+    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
+
+
+def _sources(job: dict) -> list[str]:
+    """후보를 낸 출처(검색 순서대로). 외부 MCP 출처는 그 이름 그대로."""
+    out: list[str] = []
+    for c in job.get("candidates", {}).values():
+        for k in (c.get("hits") or {}):
+            name = SOURCE_KO.get(k, k)
+            if name not in out:
+                out.append(name)
+    order = ["Zotero", "Semantic Scholar", "OpenAlex"]
+    return sorted(out, key=lambda x: order.index(x) if x in order else len(order))
+
+
+def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
+    """일지용 '단계: 산출물' 구절. 사람이 읽기 쉽게 단계마다 무엇이 나왔는지만 적는다."""
+    st = job["stages"].get(sid)
+    label = cfg.stage_label(sid)
+    if not st:
+        return f"({label} 없음)"
+    cands = job.get("candidates", {})
+    ok_arts = [a for a in st["artifacts"] if a.get("ok") is not False]
+    if sid == "search":
+        if job["mode"] == "learn":
+            return f"{label}: OpenAlex 층별 검색(개념 {len(job.get('concepts', []))}개) → 후보 {len(cands)}편"
+        full = sum(1 for c in cands.values() if c.get("level") == "fulltext")
+        src = "·".join(_sources(job)) or "검색"
+        return f"{label}: {src} → 후보 {len(cands)}편 원문 확인(전문 {full}편)"
+    if sid == "collect":
+        names = [a.get("label") or a["ref"] for a in ok_arts]
+        shown = ", ".join(names[:3]) + (f" 외 {len(names) - 3}편" if len(names) > 3 else "")
+        return f"{label}: {shown} ({len(names)}편)" if names else f"{label}: (확인된 문헌 없음)"
+    if sid == "note":
+        notes = [a for a in ok_arts if a["kind"] == "note"]
+        first = f"「{Path(notes[0]['ref']).stem}」" if notes else ""
+        if job["mode"] == "find":
+            c = verdict_counts(job)
+            bits = [f"뒷받침 {c.get('supports', 0)}"] + [f"{ko} {c[v]}" for v, ko in (("partial", "일부"), ("contradicts", "반박")) if c.get(v)]
+            return f"{label}: 근거 노트 {first}(판정 {len(job.get('judgments', {}))}편: {'·'.join(bits)})"
+        extra = f" 외 개념 노트 {len(notes) - 1}개" if len(notes) > 1 else ""
+        return f"{label}: 읽기 순서 {len(job.get('path', []))}편 · 작업 노트 {first}{extra}"
+    if sid == "output":
+        text = next((a["ref"] for a in st["artifacts"] if a["kind"] == "text"), job.get("result", ""))
+        files = [a.get("label") for a in st["artifacts"] if a["kind"] == "file" and a.get("ok")]
+        where = " ".join(x for x in (job.get("manuscript", ""), job.get("target", "")) if x)
+        if job["mode"] == "find":
+            return f"{label}: {where + '에 ' if where else '원고에 '}\"{_short(text)}\" 반영" + (f" ({', '.join(files)})" if files else "")
+        return f"{label}: 공부 정리 \"{_short(text)}\"" + (f" ({', '.join(files)})" if files else "")
+    names = [a.get("label") or a["ref"] for a in ok_arts]
+    return f"{label}: {st['summary']}" + (f" ({', '.join(names[:3])})" if names else "")
+
+
 def log_line(cfg: Config, job: dict) -> str:
     d = dt.date.fromisoformat(job["date"])
-    parts = []
-    for sid in cfg.stage_ids:
-        st = job["stages"].get(sid)
-        if not st:
-            parts.append(f"({cfg.stage_label(sid)} 없음)")
-            continue
-        names = [a.get("label") or a["ref"] for a in st["artifacts"]]
-        shown = ", ".join(names[:3]) + (f" 외 {len(names) - 3}개" if len(names) > 3 else "")
-        parts.append(f"{st['summary']}({shown})" if shown and shown not in st["summary"] else st["summary"])
-    return f"{d.month}/{d.day} · " + " → ".join(parts)
+    return f"{d.month}/{d.day} · " + " → ".join(stage_phrase(cfg, job, sid) for sid in cfg.stage_ids)
 
 
 def verdict_counts(job: dict) -> dict:

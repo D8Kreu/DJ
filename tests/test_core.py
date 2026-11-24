@@ -230,3 +230,18 @@ def test_sa_add_imports_external_paper(env, monkeypatch):
     assert "✅ P1" in r and "p. 421" in r
     led = server.Ledger(server.load_config())
     assert 'KISTI ScienceON "GPS 방송궤도력 SISRE"' in [a["label"] for a in led.jobs[jid]["stages"]["search"]["artifacts"]]
+
+
+def test_log_line_reads_as_stage_and_output(env):
+    out = server.sa_find(sentence="LEO 위성 궤도 결정은 방송궤도력만으로도 가능하다고 알려져 있다.", queries=["LEO orbit determination broadcast ephemerides"],
+                         manuscript="JANT 2026", target="Ⅰ장")
+    jid = out.split("## ")[1].split(" ·")[0]
+    server.sa_judge(jid, [server.Judgment(paper="P1", verdict="supports", quote="we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information")])
+    server.sa_note(jid, ["hauschildPrecise2021"])
+    server.sa_finish(jid, "LEO 위성 궤도 결정은 방송궤도력만으로도 가능하다 [3].")
+    cfg = server.load_config()
+    line = server.store.log_line(cfg, server.Ledger(cfg).jobs[jid])
+    assert "검색: OpenAlex → 후보 1편 원문 확인(전문 1편)" in line
+    assert "Zotero 수집: Hauschild and Montenbruck 2021 (1편)" in line
+    assert "Obsidian 정리: 근거 노트 「" in line and "(판정 1편: 뒷받침 1)" in line
+    assert '산출: JANT 2026 Ⅰ장에 "LEO 위성 궤도 결정은 방송궤도력만으로도 가능하다 [3]." 반영' in line
