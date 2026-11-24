@@ -72,10 +72,12 @@ SourceAnchor는 다른 검색 MCP의 결과를 받아들입니다. 예를 들어
 | `sa_passages` | 후보 하나의 원문에서 구절 더 보기 |
 | `sa_add` | 다른 검색 MCP(KISTI ScienceON, PubMed, Scite 등)가 찾은 논문을 작업에 들여와 원문·구절 확보 |
 | `sa_judge` | 판정 기록, 인용문 실재 확인 |
-| `sa_note` | Zotero 확인 + 근거 노트 |
+| `sa_note` | Zotero 확인 + 근거 노트 (개념을 넘기면 논문·원고·개념 노트로 연결) |
 | `sa_learn` | 공부용 층별 후보 |
 | `sa_path` | 읽기 순서 + 개념 노트 |
 | `sa_finish` | 산출 기록, 1회 인정 판단 |
+| `sa_withdraw` | 원고에서 인용을 뺐을 때 산출 취소(1회에서 제외, 근거 노트는 남김) |
+| `sa_relink` | 기록에서 노트 연결 다시 만들기, 작업의 개념·원고 위치 고치기 |
 | `sa_jobs` | 최근 작업과 단계 진행 |
 | `sa_weekly_log` | 주간 일지 표, 수업 서식 docx |
 | `sa_scan` | 원고(docx·md·txt·pdf·hwp·hwpx)에서 인용이 필요해 보이는 문장 |
@@ -126,7 +128,9 @@ Zotero에 저장하려면 Zotero MCP가, 검색 결과를 보며 더 찾으려�
 
 ## 기록과 주간 일지
 
-볼트의 `14. SourceAnchor/` 아래에 `Evidence/`(근거 노트), `Study/`(공부 노트), `Concepts/`(개념 노트), `Weekly/`(주간 노트)가 생깁니다. 원본 기록은 `.sourceanchor/ledger.json`이고, 원문 캐시도 같은 폴더에 있습니다.
+볼트의 `14. SourceAnchor/` 아래에 `Evidence/`(근거 노트), `Papers/`(논문 노트), `Manuscripts/`(원고 노트), `Study/`(공부 노트), `Concepts/`(개념 노트), `Weekly/`(주간 노트)가 생깁니다. 원본 기록은 `.sourceanchor/ledger.json`이고, 원문 캐시도 같은 폴더에 있습니다.
+
+노트는 서로 이어집니다. 근거 노트는 인용한 논문 노트, 원고 노트, 개념 노트로 링크되고(속성 `cited`·`manuscript`·`concepts`, 태그 `topic/…`), 논문 노트는 그 논문이 근거로 쓰인 모든 문장과 원문 인용문·쪽, Zotero 링크를 모읍니다. 원고 노트는 근거를 찾은 문장을 장·문단·문장 순서로 보여 줍니다. 그래프뷰 색 그룹(노트 종류별)도 처음 한 번 정해 둡니다. 모두 기록에서 다시 만들기 때문에 `sa_relink`로 언제든 새로 만들 수 있고, 메모 구분선 아래에 쓴 내용은 남습니다.
 
 검색 · Zotero 수집 · Obsidian 정리 · 산출의 네 단계에 확인된 산출물이 모두 있어야 1회로 인정됩니다. 같은 문장으로 새 작업을 만들려 하면 경고합니다(한 작업을 쪼개지 않기 위해). 실제로 하지 않은 단계는 기록하지 않습니다.
 

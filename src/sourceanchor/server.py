@@ -17,7 +17,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, docs, fulltext, search, sources as src, store
+from . import __version__, docs, fulltext, graph, search, sources as src, store
 from .config import Config, ConfigError, load_config, require_vault
 from .fulltext import LEVEL_KO, page_ref
 from .sources import SourceError, Zotero, norm_doi, norm_title, zotero_link
@@ -30,6 +30,8 @@ INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하�
 공부 1회: sa_learn → (후보를 보고 순서를 정해) Zotero 저장 → sa_path → (이해한 내용 한두 문장) sa_finish.
 원고에서 인용이 필요한 문장 고르기: sa_scan. 고른 문장마다 집필 1회를 따로 돌린다.
 국내 문헌: KISTI ScienceON MCP 같은 다른 검색 MCP로 찾은 논문은 sa_add(job_id, papers, source)로 같은 작업에 들여와 판정한다. 그 MCP가 준 값만 넘긴다.
+연결: sa_note에 이 문장이 다루는 개념 1~3개(concepts)를 넘기면 근거 노트가 논문 노트(Papers/)·원고 노트(Manuscripts/)·개념 노트(Concepts/)로 이어진다.
+원고에서 인용을 뺐으면 sa_withdraw로 산출을 취소한다(1회에서 빠진다). 노트 연결만 다시 만들 때는 sa_relink.
 
 역할 나누기: 검색어(영어 1~4개)는 Claude가 문장에서 핵심 주장을 뽑아 만든다. 한국어 문장이면 영어로 옮긴 문장(sentence_en)도 넘긴다.
 판정은 Claude가 구절만 보고 한다: supports(뒷받침) · partial(일부) · related(관련 있으나 뒷받침 안 함) · contradicts(반박) · cannot_assess(판단 불가).
@@ -51,6 +53,22 @@ def ctx() -> tuple[Config, Ledger, Zotero]:
     cfg = load_config()
     require_vault(cfg)
     return cfg, Ledger(cfg), Zotero(cfg.zotero_base)
+
+
+def _save(cfg: Config, led: Ledger) -> dict:
+    """노트 사이 연결(논문·원고·개념 노트)을 기록에서 다시 만들고 기록을 저장한다."""
+    r = graph.refresh(cfg, led)
+    led.save()
+    return r
+
+
+def _clean_concepts(concepts: list[str]) -> list[str]:
+    out: list[str] = []
+    for c in concepts:
+        c = " ".join(str(c).split())
+        if c and c not in out:
+            out.append(c)
+    return out[:5]
 
 
 def guarded(fn):
@@ -227,7 +245,7 @@ def sa_find(
     store.set_stage(job, "search", f"{search.report_short(report)} → 상위 {len(job['candidates'])}편(전문 {sum(1 for c in job['candidates'].values() if c.get('level') == 'fulltext')}편)",
                     [{"kind": "query", "ref": q, "label": f'"{q}"', "ok": None} for q in job["queries"]])
     store.write_job_note(cfg, job)
-    led.save()
+    _save(cfg, led)
     head = [
         f"## {job['id']} · 근거 후보 {len(pids)}편" + (" (추가 검색)" if start else ""),
         f"문장: “{job['sentence']}”",
@@ -378,7 +396,7 @@ def sa_add(
     arts = [{"kind": "query", "ref": f"{source}:{q}", "label": f'{source} "{q}"', "ok": None} for q in queries if q.strip()] or [{"kind": "query", "ref": f"{source}:{len(pids)}", "label": add, "ok": None}]
     store.set_stage(job, "search", summary, arts)
     store.write_job_note(cfg, job)
-    led.save()
+    _save(cfg, led)
     levels = [job["candidates"][x].get("level") for x in pids]
     head = [
         f"## {job['id']} · {source}에서 후보 {len(pids)}편 추가" + (f" (중복 {skipped}편 제외)" if skipped else ""),
@@ -435,7 +453,7 @@ def sa_judge(
         warn = " · ⚠️ 초록만 보고 내린 판정" if level == "abstract" and jd.verdict in ("supports", "contradicts") else ""
         ok_lines.append(f"- {icon} {pid} {ko} · {store.cite_short(c)}" + (f" · {LEVEL_KO.get(level, '')} {where}" if where else "") + warn)
     store.write_job_note(cfg, job)
-    led.save()
+    _save(cfg, led)
     counts = store.verdict_counts(job)
     lines = [f"## {job['id']} · 판정 기록", *ok_lines]
     if bad_lines:
@@ -456,14 +474,18 @@ def sa_judge(
 def sa_note(
     job_id: Annotated[str, Field(description="근거 찾기 작업 ID")],
     citekeys: Annotated[list[str], Field(description="사용자가 골라 Zotero에 저장한 문헌의 citekey(또는 DOI). 비우면 수집 단계 없이 노트만 쓴다")] = [],
+    concepts: Annotated[list[str], Field(description="이 문장이 다루는 개념 1~3개(Claude가 문장에서 고른 짧은 이름, 예: ['LEO 정밀궤도결정', '무결성 감시']). 같은 개념은 늘 같은 이름으로 쓴다. 개념 노트(Concepts/)로 이어진다")] = [],
 ) -> str:
-    """Zotero 저장을 확인하고(수집 단계) Obsidian 근거 노트를 쓴다(정리 단계). 노트에는 판정, 원문 인용문과 쪽, Zotero 링크가 들어간다."""
+    """Zotero 저장을 확인하고(수집 단계) Obsidian 근거 노트를 쓴다(정리 단계). 노트에는 판정, 원문 인용문과 쪽, Zotero 링크가 들어가고,
+    논문 노트(Papers/) · 원고 노트(Manuscripts/) · 개념 노트(Concepts/)로 이어진다."""
     cfg, led, zot = ctx()
     job = led.get(job_id)
     if job["mode"] != "find":
         return "오류: 공부 작업은 sa_path로 정리합니다."
     if not job["judgments"]:
         return "오류: 아직 판정이 없습니다. sa_judge를 먼저 부르세요."
+    if concepts:
+        job["concepts"] = _clean_concepts(concepts)
     lines = [f"## {job['id']} · 정리"]
     if citekeys:
         arts, msgs = _zotero_artifacts(zot, job, citekeys)
@@ -475,8 +497,11 @@ def sa_note(
     store.set_stage(job, "note", f"근거 판정 {len(job['judgments'])}편(뒷받침 {c.get('supports', 0)}·일부 {c.get('partial', 0)}·반박 {c.get('contradicts', 0)})",
                     [{"kind": "note", "ref": store.rel(cfg, path), "label": path.stem, "ok": True}])
     path = store.write_job_note(cfg, job)
-    led.save()
+    r = _save(cfg, led)
     lines.append(f"근거 노트: [[{path.stem}]] (`{store.rel(cfg, path)}`)")
+    lines.append(graph.summary_line(cfg, r) + (" · 개념: " + ", ".join(job["concepts"]) if job.get("concepts") else ""))
+    if not job.get("concepts"):
+        lines.append("💡 concepts(이 문장의 개념 1~3개)를 넘기면 개념 노트로도 이어집니다.")
     if not citekeys:
         lines.append("⚠️ Zotero 수집을 기록하지 않았습니다. 저장한 문헌이 있으면 citekeys와 함께 다시 부르세요(수집 단계가 없으면 1회로 인정되지 않습니다).")
     lines.append(f"다음: 원고에 넣은 문장(인용 번호 포함)을 sa_finish(job_id='{job['id']}', output='…')로 기록하세요.")
@@ -600,7 +625,7 @@ def sa_learn(
                     [{"kind": "query", "ref": c, "label": f'"{c}"', "ok": None} for c in job["concepts"]]
                     + ([{"kind": "query", "ref": job["reading"]["ref"], "label": "읽던 논문 " + job["reading"]["label"][:30], "ok": None}] if job.get("reading") else []))
     store.write_job_note(cfg, job)
-    led.save()
+    _save(cfg, led)
     out += ["", "---", f"다음: 사용자와 함께 읽을 순서를 정하고, 고른 문헌을 Zotero MCP로 저장한 뒤 sa_path(job_id='{job['id']}', steps=[{{id:'C1-I1', read:'2절', why:'개념 정의'}}, …], citekeys=[…])를 부르세요.",
             "초록만 보고 이 개념을 설명하지 말고, 사용자가 읽을 문헌과 부분을 고르게 돕습니다."]
     return "\n".join(out)
@@ -641,7 +666,7 @@ def sa_path(
     arts = [{"kind": "note", "ref": store.rel(cfg, path), "label": path.stem, "ok": True}] + [{"kind": "note", "ref": store.rel(cfg, p), "label": p.stem, "ok": True} for p in concept_paths]
     store.set_stage(job, "note", f"읽기 순서 {len(steps)}편 · 개념 노트 {len(concept_paths)}개", arts, replace=True)
     store.write_job_note(cfg, job)
-    led.save()
+    _save(cfg, led)
     for i, s in enumerate(job["path"], start=1):
         p = job["candidates"][s["id"]]
         lines.append(f"{i}. {s['id']} · {store.paper_line(p)}" + (f" — {s['read']}" if s["read"] else ""))
@@ -672,20 +697,75 @@ def sa_finish(
         arts.append({"kind": "file", "ref": str(p), "label": p.name, "ok": p.is_file()})
     store.set_stage(job, "output", "원고 반영" if job["mode"] == "find" else "공부 정리", arts, replace=True)
     job["result"] = output.strip()
+    job.pop("withdrawn", None)
     miss = store.missing_stages(cfg, job)
     if miss and not close_incomplete:
         store.write_job_note(cfg, job)
-        led.save()
+        _save(cfg, led)
         return "아직 1회로 인정할 수 없습니다. 빠진 것:\n" + "\n".join(f"- {m}" for m in miss) + "\n실제로 한 단계만 보완한 뒤 다시 sa_finish를 부르세요."
     job["status"], job["finished_at"], job["counted"] = "finished", store.now(), not miss
     store.write_job_note(cfg, job)
     monday = store.week_monday(dt.date.fromisoformat(job["date"]))
     wnote = store.write_weekly_note(cfg, led, monday)
-    led.save()
+    _save(cfg, led)
     w = store.week_summary(cfg, led, monday)
     head = f"**{job['id']}** 완료 · 1회 인정." if job["counted"] else f"**{job['id']}** 닫음 · 단계가 빠져 인정되지 않습니다."
     over = f"\n⚠️ 이번 주 상한({w['cap']}회)을 넘었습니다. 기록은 남지만 횟수로는 인정되지 않습니다." if w["counted"] > w["cap"] else ""
     return f"{head}\n\n일지용 한 줄:\n> {store.log_line(cfg, job)}\n\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]{over}"
+
+
+@mcp.tool(name="sa_withdraw", annotations=RW)
+@guarded
+def sa_withdraw(
+    job_id: Annotated[str, Field(description="산출을 취소할 작업 ID")],
+    reason: Annotated[str, Field(description="취소 이유 한 줄. 예: '원고에서 이 문장의 인용을 뺌'", min_length=3)],
+) -> str:
+    """원고에 넣었던 문장을 사용자가 뺐거나 인용을 지웠을 때 산출 단계를 취소한다. 그 작업은 1회에서 빠지고,
+    검색·판정·근거 노트는 남는다. 같은 작업으로 다시 sa_finish를 부르면 되살아난다."""
+    cfg, led, _ = ctx()
+    job = led.get(job_id)
+    if "output" not in job["stages"]:
+        return f"오류: {job['id']}에는 취소할 산출 기록이 없습니다."
+    job["stages"].pop("output")
+    job["counted"] = False
+    job["withdrawn"] = {"at": store.now(), "reason": reason.strip(), "output": job.get("result", "")}
+    job["result"] = ""
+    store.write_job_note(cfg, job)
+    monday = store.week_monday(dt.date.fromisoformat(job["date"]))
+    wnote = store.write_weekly_note(cfg, led, monday)
+    _save(cfg, led)
+    w = store.week_summary(cfg, led, monday)
+    return f"**{job['id']}** 산출 취소 · 1회에서 뺐습니다 ({reason.strip()}).\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]"
+
+
+@mcp.tool(name="sa_relink", annotations=RW)
+@guarded
+def sa_relink(
+    job_id: Annotated[str, Field(description="개념을 고칠 근거 찾기 작업 ID(선택). 비우면 연결만 다시 만든다")] = "",
+    concepts: Annotated[list[str], Field(description="그 작업의 개념 1~3개. job_id와 함께 준다")] = [],
+    position: Annotated[str, Field(description="원고 노트에서 순서를 정할 위치(선택). 예: 'I장 첫째 문단 첫째 문장'. 일지에 적힌 위치(target)는 바꾸지 않는다")] = "",
+) -> str:
+    """기록에서 노트 사이 연결을 다시 만든다: 근거 노트 ↔ 논문 노트(Papers/) ↔ 원고 노트(Manuscripts/) ↔ 개념 노트(Concepts/).
+    단계나 횟수는 바꾸지 않는다. job_id와 concepts를 주면 그 작업의 개념을 바꾼 뒤 다시 만든다."""
+    cfg, led, _ = ctx()
+    msg = []
+    if job_id.strip():
+        job = led.get(job_id)
+        if job["mode"] != "find":
+            return "오류: 공부 작업의 개념은 sa_learn에서 정해집니다."
+        if concepts:
+            job["concepts"] = _clean_concepts(concepts)
+            msg.append(f"{job['id']} 개념: {', '.join(job['concepts'])}")
+        if position.strip():
+            job["position"] = " ".join(position.split())
+            msg.append(f"{job['id']} 원고 위치: {job['position']}")
+    r = _save(cfg, led)
+    noconcept = [j["id"] for j in led.jobs.values() if j["mode"] == "find" and j.get("note") and not j.get("concepts")]
+    lines = [*msg, graph.summary_line(cfg, r)]
+    lines += [f"- [[{p.stem}]]" for p in r["manuscripts"] + r["concepts"]]
+    if noconcept:
+        lines.append(f"개념이 없는 작업: {', '.join(noconcept)} (sa_relink(job_id, concepts)로 정하면 개념 노트로 이어집니다)")
+    return "\n".join(lines)
 
 
 @mcp.tool(name="sa_jobs", annotations=RO)
@@ -702,7 +782,7 @@ def sa_jobs(
     lines = ["| 작업 | 모드 | 문장 | 단계 | 상태 |", "| --- | --- | --- | --- | --- |"]
     for j in reversed(jobs):
         done = "".join("●" if j["stages"].get(s) else "○" for s in cfg.stage_ids)
-        st = "인정" if j.get("counted") else ("닫음" if j["status"] == "finished" else "진행중")
+        st = "인정" if j.get("counted") else ("산출 취소" if j.get("withdrawn") else ("닫음" if j["status"] == "finished" else "진행중"))
         lines.append(f"| {j['id']} | {'근거' if j['mode'] == 'find' else '공부'} | {store.md(j['sentence'][:40])} | {done} | {st} |")
     return "\n".join(lines)
 

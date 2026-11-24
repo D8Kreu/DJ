@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .config import Config
 from .fulltext import LEVEL_KO, page_ref
-from .sources import zotero_link
+from .sources import norm_doi, norm_title, zotero_link
 
 USER_MARK = "%% ↓ 여기부터는 직접 쓰는 메모입니다. SourceAnchor가 덮어쓰지 않습니다. %%"
 
@@ -111,8 +111,18 @@ def cite_short(p: dict) -> str:
     return f"{who} {p.get('year') or 'n.d.'}"
 
 
-def paper_line(p: dict) -> str:
-    bits = [f"**{md(p.get('title') or '(제목 없음)')}**", cite_short(p)]
+def paper_key(p: dict) -> str:
+    """여러 작업에 나온 같은 논문을 하나로 묶는 열쇠: DOI, 없으면 정규화한 제목."""
+    d = norm_doi(p.get("doi") or "")
+    return d.lower() if d else "t:" + norm_title(p.get("title") or "")
+
+
+def topic_tag(concept: str) -> str:
+    return "topic/" + (re.sub(r"[^\w가-힣]+", "-", concept).strip("-") or "기타")
+
+
+def paper_line(p: dict, stem: str = "") -> str:
+    bits = ([f"[[{stem}|📄]]"] if stem else []) + [f"**{md(p.get('title') or '(제목 없음)')}**", cite_short(p)]
     if p.get("venue"):
         bits.append(f"*{md(p['venue'])}*")
     if p.get("doi"):
@@ -255,11 +265,25 @@ def _art(a: dict) -> str:
     return md(a.get("label") or a["ref"]) + mark
 
 
-def write_job_note(cfg: Config, job: dict) -> Path:
+def manuscript_stem(name: str) -> str:
+    return safe_name(name, 80)
+
+
+def cited_keys(job: dict) -> list[str]:
+    """이 작업에서 사용자가 골라 Zotero로 확인한 문헌(수집 단계)의 paper_key."""
+    refs = {a["ref"] for a in (job["stages"].get("collect") or {}).get("artifacts", []) if a.get("ok")}
+    return [paper_key(c) for c in job["candidates"].values() if c.get("citekey") and c["citekey"] in refs]
+
+
+def write_job_note(cfg: Config, job: dict, stems: dict | None = None) -> Path:
+    """stems(paper_key → 논문 노트 이름)를 주면 논문·원고·개념 노트로 가는 링크를 단다."""
+    stems = stems or {}
     path = cfg.vault_path / job["note"] if job.get("note") else job_note_path(cfg, job)
     job["note"] = rel(cfg, path)
     counts = verdict_counts(job)
     done = [s for s in cfg.stage_ids if job["stages"].get(s)]
+    concepts = job.get("concepts", []) if job["mode"] == "find" else []
+    cited = [stems[k] for k in cited_keys(job) if k in stems]
     fm = [
         "---",
         f"type: {'sa-evidence' if job['mode'] == 'find' else 'sa-study'}",
@@ -271,11 +295,21 @@ def write_job_note(cfg: Config, job: dict) -> Path:
         f"counted: {'true' if job.get('counted') else 'false'}",
         f"stages_done: [{', '.join(done)}]",
     ]
+    if job.get("withdrawn"):
+        fm.append("withdrawn: true")
     if job["mode"] == "find":
         fm += [f"supports: {counts.get('supports', 0)}", f"partial: {counts.get('partial', 0)}", f"contradicts: {counts.get('contradicts', 0)}"]
+        if job.get("manuscript"):
+            fm.append(f"manuscript: {ystr('[[' + manuscript_stem(job['manuscript']) + ']]')}")
+        if job.get("target"):
+            fm.append(f"target: {ystr(job['target'])}")
+        if cited:
+            fm += ["cited:"] + [f"  - {ystr('[[' + s + ']]')}" for s in cited]
+        if concepts:
+            fm += ["concepts:"] + [f"  - {ystr('[[' + safe_name(c, 60) + ']]')}" for c in concepts]
     else:
         fm += ["concepts: [" + ", ".join(ystr(c) for c in job.get("concepts", [])) + "]"]
-    fm += ["tags:", f"  - sourceanchor/{'evidence' if job['mode'] == 'find' else 'study'}", "---", ""]
+    fm += ["tags:", f"  - sourceanchor/{'evidence' if job['mode'] == 'find' else 'study'}"] + [f"  - {topic_tag(c)}" for c in concepts] + ["---", ""]
     title = "근거 찾기" if job["mode"] == "find" else "공부"
     lines = fm + [
         f"# {job['id']} · {title}",
@@ -287,16 +321,24 @@ def write_job_note(cfg: Config, job: dict) -> Path:
         f"> {log_line(cfg, job)}",
         "",
     ]
+    if job.get("withdrawn"):
+        w = job["withdrawn"]
+        lines += ["> [!warning] 원고 반영 취소", f"> {w.get('at', '')} · {w.get('reason', '')}", "> 이 작업은 1회로 세지 않습니다.", ""]
     if job.get("manuscript") or job.get("target"):
-        lines.append(f"- **원고**: {job.get('manuscript') or '-'}" + (f" › {job['target']}" if job.get("target") else ""))
+        ms = f"[[{manuscript_stem(job['manuscript'])}]]" if job.get("manuscript") and stems is not None and job["mode"] == "find" else (job.get("manuscript") or "-")
+        lines.append(f"- **원고**: {ms}" + (f" › {job['target']}" if job.get("target") else ""))
+    if concepts:
+        lines.append("- **개념**: " + " · ".join(f"[[{safe_name(c, 60)}]]" for c in concepts))
+    if cited:
+        lines.append("- **인용한 문헌**: " + " · ".join(f"[[{s}]]" for s in cited))
     if job.get("reading"):
         lines.append(f"- **읽던 논문**: {job['reading'].get('label', '')}" + (f" · {job['reading'].get('page')}" if job["reading"].get("page") else ""))
     lines.append("- **검색어**: " + ", ".join(f"`{q}`" for q in job.get("queries", [])))
     lines.append("")
     if job["mode"] == "find":
-        lines += _find_body(job)
+        lines += _find_body(job, stems)
     else:
-        lines += _study_body(job)
+        lines += _study_body(job, stems)
     lines += ["", "## 기록", *_stage_table(cfg, job)]
     if job.get("result"):
         lines += ["", "## 결과", job["result"]]
@@ -304,7 +346,8 @@ def write_job_note(cfg: Config, job: dict) -> Path:
     return path
 
 
-def _find_body(job: dict) -> list[str]:
+def _find_body(job: dict, stems: dict | None = None) -> list[str]:
+    stems = stems or {}
     js = job.get("judgments") or {}
     counts = verdict_counts(job)
     lines = ["## 판정 요약", ""]
@@ -316,7 +359,7 @@ def _find_body(job: dict) -> list[str]:
     for pid, j in sorted(js.items(), key=lambda kv: (order.index(kv[1]["verdict"]), kv[0])):
         p = job["candidates"][pid]
         icon, ko = VERDICTS[j["verdict"]]
-        lines += ["", f"### {icon} {ko} · {pid}", paper_line(p), f"- 근거 수준: {LEVEL_KO.get(j.get('level', ''), j.get('level', ''))}" + (f" · {j['where']}" if j.get("where") else "")]
+        lines += ["", f"### {icon} {ko} · {pid}", paper_line(p, stems.get(paper_key(p), "")), f"- 근거 수준: {LEVEL_KO.get(j.get('level', ''), j.get('level', ''))}" + (f" · {j['where']}" if j.get("where") else "")]
         if j.get("quote"):
             lines += ["", f"> {j['quote']}"]
         if j.get("reason"):
@@ -326,18 +369,19 @@ def _find_body(job: dict) -> list[str]:
         lines += ["", "## 판정하지 않은 후보", ""]
         for pid in rest:
             p = job["candidates"][pid]
-            lines.append(f"- {pid} · {paper_line(p)} · {LEVEL_KO.get(p.get('level', ''), '')}")
+            lines.append(f"- {pid} · {paper_line(p, stems.get(paper_key(p), ''))} · {LEVEL_KO.get(p.get('level', ''), '')}")
     return lines
 
 
-def _study_body(job: dict) -> list[str]:
+def _study_body(job: dict, stems: dict | None = None) -> list[str]:
+    stems = stems or {}
     lines = []
     path = job.get("path") or []
     if path:
         lines += ["## 읽는 순서", ""]
         for i, step in enumerate(path, start=1):
             p = job["candidates"].get(step["id"], {})
-            lines.append(f"{i}. {paper_line(p)} — {LAYER_KO.get(p.get('layer', ''), '')}")
+            lines.append(f"{i}. {paper_line(p, stems.get(paper_key(p), '') if p else '')} — {LAYER_KO.get(p.get('layer', ''), '')}")
             if step.get("read"):
                 lines.append(f"    - 읽을 부분: {step['read']}")
             if step.get("why"):

@@ -245,3 +245,54 @@ def test_log_line_reads_as_stage_and_output(env):
     assert "Zotero 수집: Hauschild and Montenbruck 2021 (1편)" in line
     assert "Obsidian 정리: 근거 노트 「" in line and "(판정 1편: 뒷받침 1)" in line
     assert '산출: JANT 2026 Ⅰ장에 "LEO 위성 궤도 결정은 방송궤도력만으로도 가능하다 [3]." 반영' in line
+
+
+# ---------- 노트 사이 연결 ----------
+def _run_job(sentence, target, output, concepts):
+    out = server.sa_find(sentence=sentence, queries=["LEO orbit determination broadcast ephemerides"], manuscript="JANT 2026", target=target)
+    jid = out.split("## ")[1].split(" ·")[0]
+    server.sa_judge(jid, [server.Judgment(paper="P1", verdict="supports", quote="we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information")])
+    r = server.sa_note(jid, ["hauschildPrecise2021"], concepts=concepts)
+    server.sa_finish(jid, output)
+    return jid, r
+
+
+def test_paper_manuscript_concept_notes_link_jobs(env):
+    j1, r = _run_job("LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다고 알려져 있다.", "I장 첫째 문단 셋째 문장",
+                     "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [6].", ["LEO 정밀궤도결정"])
+    assert "연결 노트: 논문 1개 · 원고 1개 · 개념 1개" in r
+    j2, _ = _run_job("방송궤도력 기반 궤도 결정 결과에도 무결성 감시가 필요하다는 주장이 있다.", "I장 둘째 문단 첫째 문장",
+                     "방송궤도력 기반 궤도 결정에도 무결성 감시가 필요하다 [7].", ["무결성 감시", "LEO 정밀궤도결정"])
+    base = env / "14. SourceAnchor"
+    paper = (base / "Papers" / "@hauschildPrecise2021.md").read_text(encoding="utf-8")
+    # 같은 논문을 쓴 두 작업이 한 논문 노트로 모인다
+    assert paper.count("인용함 · [[") == 2 and "type: sa-paper" in paper and "zotero://select/library/items/AAAA1111" in paper
+    assert "topic/LEO-정밀궤도결정" in paper and "[[무결성 감시]]" in paper
+    ev = next((base / "Evidence").glob("*J02*.md")).read_text(encoding="utf-8")
+    assert 'manuscript: "[[JANT 2026]]"' in ev and '- "[[@hauschildPrecise2021]]"' in ev and "[[@hauschildPrecise2021|📄]]" in ev
+    ms = (base / "Manuscripts" / "JANT 2026.md").read_text(encoding="utf-8")
+    assert ms.index("## I장 첫째 문단") < ms.index("## I장 둘째 문단") and "[[@hauschildPrecise2021]]" in ms
+    con = (base / "Concepts" / "LEO 정밀궤도결정.md").read_text(encoding="utf-8")
+    assert con.count("\n- [[") == 2 and "%% sa:begin evidence %%" in con
+    graph_json = json.loads((env / ".obsidian" / "graph.json").read_text(encoding="utf-8"))
+    assert graph_json["colorGroups"][0]["query"] == 'path:"14. SourceAnchor/Evidence"'
+
+
+def test_withdraw_uncounts_and_marks_notes(env):
+    j1, _ = _run_job("LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다고 알려져 있다.", "I장 첫째 문단 셋째 문장",
+                     "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [6].", ["LEO 정밀궤도결정"])
+    r = server.sa_withdraw(j1, "원고에서 인용을 뺌")
+    assert "산출 취소" in r and "인정 0/10회" in r
+    cfg = server.load_config()
+    job = server.Ledger(cfg).jobs[j1]
+    assert not job["counted"] and "output" not in job["stages"] and job["withdrawn"]["output"].endswith("[6].")
+    ms = (env / "14. SourceAnchor" / "Manuscripts" / "JANT 2026.md").read_text(encoding="utf-8")
+    assert "원고 반영 취소" in ms
+    # 다시 원고에 넣으면 되살아난다
+    assert "1회 인정" in server.sa_finish(j1, "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [6].")
+
+
+def test_target_order():
+    from sourceanchor.graph import target_key
+    ts = ["I장 둘째 문단 첫째 문장", "Ⅰ장 첫째 문단 셋째 문장", "I장 첫째 문단 둘째 문장", "II장"]
+    assert sorted(ts, key=target_key) == ["I장 첫째 문단 둘째 문장", "Ⅰ장 첫째 문단 셋째 문장", "I장 둘째 문단 첫째 문장", "II장"]
