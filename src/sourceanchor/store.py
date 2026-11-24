@@ -213,12 +213,13 @@ def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
         extra = f" 외 개념 노트 {len(notes) - 1}개" if len(notes) > 1 else ""
         return f"{label}: 읽기 순서 {len(job.get('path', []))}편 · 작업 노트 {first}{extra}"
     if sid == "output":
-        text = next((a["ref"] for a in st["artifacts"] if a["kind"] == "text"), job.get("result", ""))
+        # 일지에는 원고에 넣은 문장을 줄이지 않고 그대로 적는다
+        text = " ".join((job.get("result") or next((a["ref"] for a in st["artifacts"] if a["kind"] == "text"), "")).split())
         files = [a.get("label") for a in st["artifacts"] if a["kind"] == "file" and a.get("ok")]
         where = " ".join(x for x in (job.get("manuscript", ""), job.get("target", "")) if x)
         if job["mode"] == "find":
-            return f"{label}: {where + '에 ' if where else '원고에 '}\"{_short(text)}\" 반영" + (f" ({', '.join(files)})" if files else "")
-        return f"{label}: 공부 정리 \"{_short(text)}\"" + (f" ({', '.join(files)})" if files else "")
+            return f"{label}: {where + '에 ' if where else '원고에 '}\"{text}\" 반영" + (f" ({', '.join(files)})" if files else "")
+        return f"{label}: 공부 정리 \"{text}\"" + (f" ({', '.join(files)})" if files else "")
     names = [a.get("label") or a["ref"] for a in ok_arts]
     return f"{label}: {st['summary']}" + (f" ({', '.join(names[:3])})" if names else "")
 

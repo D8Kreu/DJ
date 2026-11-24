@@ -308,3 +308,12 @@ def test_stale_paper_notes_removed_unless_memo(env):
     r = server.sa_relink()
     assert "지난 논문 노트 1개 정리" in r
     assert not (papers / "@oldKey.md").exists() and (papers / "@kept.md").exists() and (papers / "@hauschildPrecise2021.md").exists()
+
+
+def test_log_line_keeps_full_output_sentence(env):
+    long = ("실시간으로 결정된 궤도가 항법 서비스에 직접 사용되므로, 궤도 결정 결과의 안전성과 신뢰성을 보장하는 무결성 감시가 필요하며, "
+            "이 문장은 일부러 길게 써서 일지에서 잘리지 않는지 확인한다 [8]-[10].")
+    jid, _ = _run_job("LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다고 알려져 있다.", "I장 둘째 문단 첫째 문장", long, ["무결성 감시"])
+    cfg = server.load_config()
+    line = server.store.log_line(cfg, server.Ledger(cfg).jobs[jid])
+    assert f'"{long}" 반영' in line and "…" not in line.split("산출:")[1]
