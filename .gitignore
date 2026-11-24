@@ -1,5 +1,5 @@
-# 개인 경로·이름이 들어가는 실제 설정 (예시는 papertrail.config.example.json)
-papertrail.config.json
+# 개인 경로·키가 들어가는 실제 설정 (예시는 sourceanchor.config.example.json)
+sourceanchor.config.json
 
 .venv/
 __pycache__/

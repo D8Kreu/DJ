@@ -1,7 +1,7 @@
 [project]
-name = "papertrail-mcp"
-version = "0.2.0"
-description = "논문 원고의 수치·인용 근거를 추적·검증하고, 연구 워크플로우 실행을 기록하는 MCP 서버 (Zotero + Obsidian + 내 결과 CSV)"
+name = "sourceanchor-mcp"
+version = "0.1.0"
+description = "문장 하나를 주면 그 문장을 뒷받침(또는 반박)하는 원문 문장을 쪽 번호와 함께 찾아 주고, 이해가 안 되는 문장은 읽는 순서를 만들어 주는 MCP 서버"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -10,18 +10,18 @@ dependencies = [
     "httpx>=0.27",
     "pymupdf>=1.24",
     "python-docx>=1.1",
-    "openpyxl>=3.1",
+    "olefile>=0.47",
 ]
 
 [project.scripts]
-papertrail-mcp = "papertrail_mcp.server:main"
+sourceanchor-mcp = "sourceanchor.server:main"
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/papertrail_mcp"]
+packages = ["src/sourceanchor"]
 
 [dependency-groups]
 dev = ["pytest>=8"]

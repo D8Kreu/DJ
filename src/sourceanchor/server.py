@@ -1,0 +1,665 @@
+"""SourceAnchor MCP 서버 (stdio).
+
+문장 하나 → 뒷받침(또는 반박)하는 원문 문장과 쪽. 이해가 안 되는 문장 → 입문·원전·최신 순서의 읽기 목록.
+판단(검색어 만들기, 근거 판정)은 이 서버를 부르는 Claude가 하고, 서버는 검색·원문 확보·인용문 실재 확인·기록을 맡는다.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import difflib
+import functools
+import logging
+from pathlib import Path
+from typing import Annotated, Literal
+
+from mcp.server.mcpserver import MCPServer
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
+
+from . import __version__, docs, fulltext, search, sources as src, store
+from .config import Config, ConfigError, load_config, require_vault
+from .fulltext import LEVEL_KO, page_ref
+from .sources import SourceError, Zotero, norm_doi, norm_title, zotero_link
+from .store import LAYER_KO, NEEDS_QUOTE, VERDICTS, Ledger
+from .text import find_quote, load_profile, rank_passages, tokens, expand_query
+
+INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하는 '원문 문장과 쪽'을 찾아 주고, 이해가 안 되는 문장에는 읽는 순서를 만들어 준다.
+
+집필(근거 찾기) 1회: sa_find → (후보 구절을 읽고) sa_judge → (뒷받침 문헌을 Zotero MCP로 저장) sa_note → (원고에 넣은 문장) sa_finish.
+공부 1회: sa_learn → (후보를 보고 순서를 정해) Zotero 저장 → sa_path → (이해한 내용 한두 문장) sa_finish.
+원고에서 인용이 필요한 문장 고르기: sa_scan. 고른 문장마다 집필 1회를 따로 돌린다.
+
+역할 나누기: 검색어(영어 1~4개)는 Claude가 문장에서 핵심 주장을 뽑아 만든다. 한국어 문장이면 영어로 옮긴 문장(sentence_en)도 넘긴다.
+판정은 Claude가 구절만 보고 한다: supports(뒷받침) · partial(일부) · related(관련 있으나 뒷받침 안 함) · contradicts(반박) · cannot_assess(판단 불가).
+supports · partial · contradicts에는 구절에서 글자 그대로 옮긴 인용문이 꼭 있어야 하고, 서버는 원문에 없는 인용문을 거부한다.
+근거 수준이 '초록만'이면 세부 수치·방법은 cannot_assess로 둔다. 뒷받침 문헌이 없으면 없다고 사용자에게 그대로 말한다.
+수치나 결과를 지어내지 않는다. 사용자가 고르지 않은 문헌을 Zotero에 저장하지 않는다. 실제로 하지 않은 단계는 기록하지 않는다."""
+
+logging.getLogger("httpx").setLevel(logging.WARNING)
+
+mcp = MCPServer("sourceanchor_mcp", instructions=INSTRUCTIONS, version=__version__)
+
+RO = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+RO_NET = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+RW_NET = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+RW = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+
+
+def ctx() -> tuple[Config, Ledger, Zotero]:
+    cfg = load_config()
+    require_vault(cfg)
+    return cfg, Ledger(cfg), Zotero(cfg.zotero_base)
+
+
+def guarded(fn):
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        try:
+            return fn(*a, **kw)
+        except (ConfigError, SourceError, docs.DocError, FileNotFoundError, ValueError, KeyError) as e:
+            msg = e.args[0] if isinstance(e, KeyError) and e.args else e
+            return f"오류: {msg}"
+
+    return wrapper
+
+
+def _similar_job(led: Ledger, mode: str, sentence: str) -> dict | None:
+    cutoff = dt.date.today() - dt.timedelta(days=14)
+    for j in reversed(list(led.jobs.values())):
+        if j["mode"] == mode and dt.date.fromisoformat(j["date"]) >= cutoff:
+            if difflib.SequenceMatcher(None, j["sentence"], sentence).ratio() > 0.85:
+                return j
+    return None
+
+
+def _new_job(led: Ledger, mode: str, sentence: str, **extra) -> dict:
+    day = dt.date.today()
+    jid = led.new_id(day)
+    job = {"id": jid, "mode": mode, "date": day.isoformat(), "created_at": store.now(), "sentence": sentence.strip(),
+           "queries": [], "candidates": {}, "judgments": {}, "stages": {}, "status": "open", "counted": False, **extra}
+    led.jobs[jid] = job
+    return job
+
+
+def _zotero_artifacts(zot: Zotero, job: dict, citekeys: list[str]) -> tuple[list[dict], list[str]]:
+    arts, msgs = [], []
+    for ck in citekeys:
+        ck = ck.strip()
+        if not ck:
+            continue
+        try:
+            it = zot.find(ck)
+        except SourceError as e:
+            arts.append({"kind": "zotero", "ref": ck, "label": ck, "ok": False})
+            msgs.append(f"- ❌ {ck}: {e}")
+            continue
+        if not it:
+            sug = zot.suggest(ck)
+            arts.append({"kind": "zotero", "ref": ck, "label": ck, "ok": False})
+            msgs.append(f"- ❌ {ck}: Zotero에 없습니다." + (f" 비슷한 키: {', '.join(sug)}" if sug else " Zotero MCP로 먼저 저장하세요."))
+            continue
+        p = zot.to_paper(it)
+        matched = ""
+        for pid, c in job["candidates"].items():
+            if (p["doi"] and c.get("doi") == p["doi"]) or (norm_title(c.get("title", "")) == norm_title(p["title"]) and len(norm_title(p["title"])) > 15):
+                c["zotero_key"], c["citekey"] = it["key"], p["citekey"]
+                matched = pid
+                break
+        label = f"{store.cite_short(p)}"
+        arts.append({"kind": "zotero", "ref": p["citekey"] or it["key"], "label": label, "ok": True, "link": zotero_link(it["key"])})
+        msgs.append(f"- ✅ {p['citekey'] or it['key']} ({label})" + (f" ↔ {matched}" if matched else " (후보 목록에 없는 문헌)"))
+    return arts, msgs
+
+
+# ======================================================================
+# 상태
+# ======================================================================
+@mcp.tool(name="sa_status", annotations=RO_NET)
+@guarded
+def sa_status() -> str:
+    """설정과 검색 출처 연결 상태, 이번 주 사용 횟수를 보여 준다. 무언가 동작하지 않을 때 가장 먼저 부른다."""
+    cfg = load_config()
+    lines = ["## SourceAnchor 상태", f"- 버전 {__version__} · 설정 출처: `{cfg.source}`"]
+    vault_ok = bool(cfg.raw.get("vault")) and cfg.vault_path.is_dir()
+    lines.append(f"- Obsidian 볼트: `{cfg.raw.get('vault') or '(미설정)'}` {'✅' if vault_ok else '❌'} · 폴더 `{cfg.sa_dir}`")
+    z = Zotero(cfg.zotero_base).ping()
+    lines.append(f"- Zotero: {'✅ ' + str(z['items']) + '개 항목' if z['ok'] else '❌ ' + z.get('error', '')}")
+    s2 = src.s2_status(cfg.s2_api_key)
+    s2_txt = "✅" if s2.get("ok") else ("⚠️ 요청 한도 초과(429) — 키 없이는 공용 한도를 나눠 씁니다. 무료 키를 신청해 s2_api_key에 넣으세요." if s2.get("code") == 429 else f"❌ {s2}")
+    lines.append(f"- Semantic Scholar: {s2_txt} · 키 {'있음' if cfg.s2_api_key else '없음'}")
+    oa = src.oa_status(cfg.openalex_api_key)
+    oa_txt = ("✅" + (" (키 없음: 같은 IP의 공용 일일 한도를 나눠 씀. openalex.org/settings/api에서 무료 키를 직접 받아 openalex_api_key에 넣으세요)" if oa.get("shared") else " (개인 키)")) if oa.get("ok") else f"❌ {oa}"
+    lines.append(f"- OpenAlex: {oa_txt}")
+    lines.append(f"- Unpaywall: {'✅ 이메일 설정됨' if cfg.unpaywall_email else '⚪ 미설정(공개 원문을 조금 덜 찾음)'}")
+    try:
+        prof = load_profile(cfg.field)
+        lines.append(f"- 분야 프로필: `{cfg.field or '없음'}` ({prof['label']}) · 학술지 {len(prof['venues'])}개, 약어 {len(prof['synonyms'])}개")
+    except ValueError as e:
+        lines.append(f"- 분야 프로필: ❌ {e}")
+    if vault_ok:
+        led = Ledger(cfg)
+        w = store.week_summary(cfg, led, store.week_monday(dt.date.today()))
+        open_jobs = [j["id"] for j in led.jobs.values() if j["status"] == "open"]
+        lines.append(f"- 기록: 작업 {len(led.jobs)}건 · 이번 주({w['monday']:%m/%d}~) 끝까지 수행 {w['counted']}회, 인정 {w['recognized']}/{w['cap']}회")
+        if open_jobs:
+            lines.append(f"- 끝내지 않은 작업: {', '.join(open_jobs[-8:])}")
+    return "\n".join(lines)
+
+
+# ======================================================================
+# 집필 모드
+# ======================================================================
+def _render_candidates(job: dict, pids: list[str], passages: dict[str, list[dict]]) -> list[str]:
+    out = []
+    for pid in pids:
+        p = job["candidates"][pid]
+        lvl = LEVEL_KO.get(p.get("level", ""), "")
+        out += ["", f"### {pid} · {store.paper_line(p)}", f"근거 수준: **{lvl}**" + (f" ({p['origin']})" if p.get("origin") and lvl == "전문" else "")]
+        ps = passages.get(pid) or []
+        if not ps:
+            out.append("- (구절 없음: 원문·발췌·초록을 얻지 못했습니다)")
+        for x in ps:
+            out.append(f"> [{page_ref(x.get('page'), x.get('label'))}] {x['text'][:700]}")
+    return out
+
+
+@mcp.tool(name="sa_find", annotations=RW_NET)
+@guarded
+def sa_find(
+    sentence: Annotated[str, Field(description="근거를 찾을 원고 문장 그대로(한국어 가능).", min_length=8)],
+    queries: Annotated[list[str], Field(description="Claude가 문장의 핵심 주장에서 만든 영어 검색어 1~4개. 약어와 풀어 쓴 말을 섞는다. 예: ['GPS user range accuracy overbounding validation', 'URA SISRE ground users ARAIM']", min_length=1, max_length=4)],
+    sentence_en: Annotated[str, Field(description="문장이 한국어면 영어로 옮긴 문장. 구절 순위에 쓴다.")] = "",
+    manuscript: Annotated[str, Field(description="원고 이름. 예: 'JANT 2026 위성별 SISRE'")] = "",
+    target: Annotated[str, Field(description="원고 안 위치. 예: 'Ⅰ장 셋째 문단'")] = "",
+    year_from: Annotated[int | None, Field(description="이 연도 이후만")] = None,
+    year_to: Annotated[int | None, Field(description="이 연도 이전만")] = None,
+    max_papers: Annotated[int, Field(description="원문까지 확인할 상위 논문 수", ge=1, le=15)] = 8,
+    job_id: Annotated[str, Field(description="같은 문장으로 이미 만든 작업에 검색을 더할 때 그 작업 ID. 비우면 새 작업.")] = "",
+    force_new: Annotated[bool, Field(description="비슷한 문장의 작업이 있어도 새로 만든다. 같은 작업을 쪼개는 용도로 쓰지 않는다.")] = False,
+) -> str:
+    """문장 하나의 근거 후보를 찾는다: 내 Zotero → Semantic Scholar(논문·본문 발췌) → OpenAlex를 검색해 합치고,
+    상위 논문의 원문(Zotero PDF → 공개 PDF → 발췌 → 초록)을 확보한 뒤 문장과 가장 가까운 구절을 쪽 번호와 함께 보여 준다.
+
+    결과의 구절을 읽고 sa_judge로 논문마다 판정을 기록한다. 이 호출이 워크플로우의 '검색' 단계다.
+    """
+    cfg, led, zot = ctx()
+    prof = load_profile(cfg.field)
+    if job_id.strip():
+        job = led.get(job_id)
+        if job["mode"] != "find":
+            return f"오류: {job['id']}는 공부 작업입니다. sa_learn을 쓰세요."
+    else:
+        dup = _similar_job(led, "find", sentence)
+        if dup and not force_new:
+            return (f"⚠️ 비슷한 문장의 작업이 이미 있습니다: **{dup['id']}** ({dup['date']}) “{dup['sentence'][:60]}”\n"
+                    f"같은 문장이면 sa_find(job_id='{dup['id']}', queries=[…])로 검색을 더하세요. 다른 문장이면 force_new=true로 다시 부르세요.")
+        job = _new_job(led, "find", sentence, manuscript=manuscript.strip(), target=target.strip())
+    pool, report = search.gather(cfg, zot, queries, year_from, year_to)
+    known = {(c.get("doi") or norm_title(c.get("title", ""))) for c in job["candidates"].values()}
+    ranked = sorted(pool.items, key=lambda p: -search.score(p, prof["venues"], year_from, year_to))
+    ranked = [p for p in ranked if search.score(p, prof["venues"], year_from, year_to) > 0 and (p.get("doi") or norm_title(p.get("title", ""))) not in known][:max_papers]
+    qwords = search.query_words(cfg, sentence_en or sentence, queries, prof["synonyms"])
+    search.acquire_all(cfg, zot, ranked, qwords, k=2)
+    start = len(job["candidates"])
+    pids, passages = [], {}
+    for i, p in enumerate(ranked, start=start + 1):
+        pid = f"P{i}"
+        job["candidates"][pid] = search.strip_for_ledger(p)
+        passages[pid] = p.get("passages") or []
+        pids.append(pid)
+    job["queries"] = list(dict.fromkeys(job["queries"] + [q.strip() for q in queries]))
+    if sentence_en:
+        job["sentence_en"] = sentence_en.strip()
+    levels = [job["candidates"][x].get("level") for x in pids]
+    full = levels.count("fulltext")
+    store.set_stage(job, "search", f"{search.report_short(report)} → 상위 {len(job['candidates'])}편(전문 {sum(1 for c in job['candidates'].values() if c.get('level') == 'fulltext')}편)",
+                    [{"kind": "query", "ref": q, "label": f'"{q}"', "ok": None} for q in job["queries"]])
+    store.write_job_note(cfg, job)
+    led.save()
+    head = [
+        f"## {job['id']} · 근거 후보 {len(pids)}편" + (" (추가 검색)" if start else ""),
+        f"문장: “{job['sentence']}”",
+        f"검색: {search.report_long(report)} → 합쳐 {len(pool.items)}편 중 상위 {len(pids)}편 원문 확인 (전문 {full} · 발췌 {levels.count('snippet')} · 초록만 {levels.count('abstract')} · 없음 {levels.count('none')})",
+    ]
+    if not pids:
+        head.append("\n후보를 찾지 못했습니다. 검색어를 바꾸어 sa_find(job_id=…)로 다시 찾거나, 문장이 너무 구체적인지 확인하세요.")
+    body = _render_candidates(job, pids, passages)
+    tail = [
+        "",
+        "---",
+        f"다음: 구절만 보고 논문마다 판정해 sa_judge(job_id='{job['id']}', judgments=[{{paper:'P1', verdict:'supports|partial|related|contradicts|cannot_assess', quote:'구절에서 글자 그대로', reason:'한 줄'}}, …])를 부르세요.",
+        "구절이 부족한 논문은 sa_passages로 더 볼 수 있습니다. 초록만 있는 논문은 세부 내용을 cannot_assess로 둡니다.",
+    ]
+    return "\n".join(head + body + tail)
+
+
+@mcp.tool(name="sa_passages", annotations=RO)
+@guarded
+def sa_passages(
+    job_id: Annotated[str, Field(description="작업 ID")],
+    paper: Annotated[str, Field(description="후보 ID. 예: 'P3'")],
+    queries: Annotated[list[str], Field(description="이번에 찾을 말(영어). 비우면 작업의 검색어")] = [],
+    k: Annotated[int, Field(ge=1, le=10)] = 5,
+) -> str:
+    """후보 논문 하나의 원문에서 구절을 더 찾는다. 이미 확보한 원문(캐시)만 쓴다."""
+    cfg, led, _ = ctx()
+    job = led.get(job_id)
+    c = job["candidates"].get(paper.strip().upper())
+    if not c:
+        return f"오류: {job_id}에 후보 '{paper}'가 없습니다. 있는 후보: {', '.join(job['candidates'])}"
+    t = fulltext.load(cfg.data_path, c.get("key", ""))
+    if not t or not t["pages"]:
+        return f"{paper}: 확보한 원문이 없습니다(근거 수준: {LEVEL_KO.get(c.get('level', ''), '-')})."
+    prof = load_profile(cfg.field)
+    words = expand_query(tokens(" ".join(queries or job["queries"]) + " " + job.get("sentence_en", "")), prof["synonyms"])
+    ps = rank_passages(t["pages"], words, k)
+    lines = [f"## {job['id']} · {paper} · {store.paper_line(c)}", f"근거 수준: {LEVEL_KO.get(t['level'], '')} ({t['origin']})"]
+    for x in ps:
+        lines.append(f"\n> [{page_ref(x.get('page'), x.get('label'))}] {x['text'][:900]}")
+    if not ps:
+        lines.append("검색어와 맞는 구절이 없습니다.")
+    return "\n".join(lines)
+
+
+class Judgment(BaseModel):
+    paper: str = Field(description="후보 ID. 예: 'P1'")
+    verdict: Literal["supports", "partial", "related", "contradicts", "cannot_assess"] = Field(description="supports 뒷받침 · partial 일부 · related 관련 있으나 뒷받침 안 함 · contradicts 반박 · cannot_assess 판단 불가")
+    quote: str = Field(default="", description="판정의 근거가 된 구절을 글자 그대로. supports·partial·contradicts는 필수. 중간을 줄이려면 … 사용")
+    reason: str = Field(default="", description="판정 이유 한 줄. 예: '정의는 맞으나 LEO 사용자는 다루지 않음'")
+
+
+@mcp.tool(name="sa_judge", annotations=RW)
+@guarded
+def sa_judge(
+    job_id: Annotated[str, Field(description="작업 ID")],
+    judgments: Annotated[list[Judgment], Field(description="논문마다 판정 하나", min_length=1)],
+) -> str:
+    """Claude가 구절을 보고 내린 판정을 기록한다. 인용문이 확보한 원문에 글자 그대로 있는지 확인하고, 없으면 그 판정을 거부한다.
+
+    같은 논문을 다시 판정하면 새 판정으로 바뀐다.
+    """
+    cfg, led, _ = ctx()
+    job = led.get(job_id)
+    if job["mode"] != "find":
+        return "오류: 공부 작업에는 판정을 기록하지 않습니다. sa_path를 쓰세요."
+    ok_lines, bad_lines = [], []
+    for jd in judgments:
+        pid = jd.paper.strip().upper()
+        c = job["candidates"].get(pid)
+        if not c:
+            bad_lines.append(f"- ❌ {pid}: 이 작업에 없는 후보입니다.")
+            continue
+        quote = jd.quote.strip().strip('"“”')
+        if jd.verdict in NEEDS_QUOTE and not quote:
+            bad_lines.append(f"- ❌ {pid}: '{VERDICTS[jd.verdict][1]}' 판정에는 인용문이 필요합니다.")
+            continue
+        where, level = "", c.get("level", "")
+        if quote:
+            t = fulltext.load(cfg.data_path, c.get("key", "")) or {"pages": [], "level": "none"}
+            res = find_quote(quote, t["pages"])
+            if not res["found"]:
+                bad_lines.append(f"- ❌ {pid}: {res['reason']} 인용문: “{quote[:80]}…”")
+                continue
+            level = t["level"]
+            where = page_ref(res.get("page"), res.get("label"))
+        job["judgments"][pid] = {"verdict": jd.verdict, "quote": quote, "reason": jd.reason.strip(), "level": level, "where": where, "at": store.now()}
+        icon, ko = VERDICTS[jd.verdict]
+        warn = " · ⚠️ 초록만 보고 내린 판정" if level == "abstract" and jd.verdict in ("supports", "contradicts") else ""
+        ok_lines.append(f"- {icon} {pid} {ko} · {store.cite_short(c)}" + (f" · {LEVEL_KO.get(level, '')} {where}" if where else "") + warn)
+    store.write_job_note(cfg, job)
+    led.save()
+    counts = store.verdict_counts(job)
+    lines = [f"## {job['id']} · 판정 기록", *ok_lines]
+    if bad_lines:
+        lines += ["", "거부된 판정:", *bad_lines]
+    lines += ["", "현재: " + (" · ".join(f"{VERDICTS[v][0]} {VERDICTS[v][1]} {n}" for v, n in counts.items()) or "판정 없음")]
+    sup = [pid for pid, j in job["judgments"].items() if j["verdict"] in ("supports", "partial")]
+    if counts.get("contradicts"):
+        lines.append("⛔ 반박하는 문헌이 있습니다. 문장을 그대로 둘지, 반대 결과를 함께 쓸지 사용자가 정해야 합니다.")
+    if not sup:
+        lines.append("뒷받침하는 문헌을 찾지 못했습니다. 문장이 너무 강하거나 구체적일 수 있습니다. 문장을 고치거나 다른 검색어로 sa_find(job_id=…)를 다시 부르세요.")
+    else:
+        lines.append(f"다음: 사용자가 고른 문헌({', '.join(sup)} 중)을 Zotero MCP로 저장하고 sa_note(job_id='{job['id']}', citekeys=[…])를 부르세요.")
+    return "\n".join(lines)
+
+
+@mcp.tool(name="sa_note", annotations=RW)
+@guarded
+def sa_note(
+    job_id: Annotated[str, Field(description="근거 찾기 작업 ID")],
+    citekeys: Annotated[list[str], Field(description="사용자가 골라 Zotero에 저장한 문헌의 citekey(또는 DOI). 비우면 수집 단계 없이 노트만 쓴다")] = [],
+) -> str:
+    """Zotero 저장을 확인하고(수집 단계) Obsidian 근거 노트를 쓴다(정리 단계). 노트에는 판정, 원문 인용문과 쪽, Zotero 링크가 들어간다."""
+    cfg, led, zot = ctx()
+    job = led.get(job_id)
+    if job["mode"] != "find":
+        return "오류: 공부 작업은 sa_path로 정리합니다."
+    if not job["judgments"]:
+        return "오류: 아직 판정이 없습니다. sa_judge를 먼저 부르세요."
+    lines = [f"## {job['id']} · 정리"]
+    if citekeys:
+        arts, msgs = _zotero_artifacts(zot, job, citekeys)
+        good = [a for a in arts if a["ok"]]
+        store.set_stage(job, "collect", f"Zotero {len(good)}편 확인", arts, replace=True)
+        lines += ["Zotero 확인:", *msgs]
+    path = store.write_job_note(cfg, job)
+    c = store.verdict_counts(job)
+    store.set_stage(job, "note", f"근거 판정 {len(job['judgments'])}편(뒷받침 {c.get('supports', 0)}·일부 {c.get('partial', 0)}·반박 {c.get('contradicts', 0)})",
+                    [{"kind": "note", "ref": store.rel(cfg, path), "label": path.stem, "ok": True}])
+    path = store.write_job_note(cfg, job)
+    led.save()
+    lines.append(f"근거 노트: [[{path.stem}]] (`{store.rel(cfg, path)}`)")
+    if not citekeys:
+        lines.append("⚠️ Zotero 수집을 기록하지 않았습니다. 저장한 문헌이 있으면 citekeys와 함께 다시 부르세요(수집 단계가 없으면 1회로 인정되지 않습니다).")
+    lines.append(f"다음: 원고에 넣은 문장(인용 번호 포함)을 sa_finish(job_id='{job['id']}', output='…')로 기록하세요.")
+    return "\n".join(lines)
+
+
+# ======================================================================
+# 공부 모드
+# ======================================================================
+def _concept_match(concept: str, p: dict) -> bool:
+    need = set(tokens(concept))
+    have = set(tokens((p.get("title") or "") + " " + (p.get("abstract") or "")))
+    return bool(need) and need <= have
+
+
+@mcp.tool(name="sa_learn", annotations=RW_NET)
+@guarded
+def sa_learn(
+    sentence: Annotated[str, Field(description="이해가 안 되는 문장 그대로", min_length=8)],
+    concepts: Annotated[list[str], Field(description="Claude가 문장에서 뽑은 모르는 개념 1~3개(영어). 예: ['Gaussian overbounding', 'tail probability']", min_length=1, max_length=3)],
+    reading: Annotated[str, Field(description="지금 읽는 논문의 DOI 또는 Zotero citekey. 주면 그 논문의 참고문헌에서 먼저 찾는다")] = "",
+    page: Annotated[str, Field(description="읽던 쪽. 예: 'p. 5'")] = "",
+    recent_years: Annotated[int, Field(description="최신 연구로 볼 기간(년)", ge=1, le=10)] = 3,
+    per_layer: Annotated[int, Field(description="층마다 후보 수", ge=1, le=6)] = 3,
+    context: Annotated[str, Field(description="분야 단서(영어 1~3단어). 개념과 함께 검색해 다른 분야 결과를 거른다. 비우면 분야 프로필의 값. 예: 'GNSS integrity'")] = "",
+    force_new: Annotated[bool, Field(description="비슷한 문장의 공부 작업이 있어도 새로 만든다")] = False,
+) -> str:
+    """이해가 안 되는 문장의 개념마다 네 층으로 읽을거리를 찾는다:
+    ① 읽는 논문이 그 개념에 인용한 문헌 ② 입문(리뷰·튜토리얼) ③ 원전 후보(많이 인용됐거나 일찍 나온 문헌) ④ 최신 연구(원전 후보를 인용한 최근 논문).
+    개념은 따옴표로 묶어 구절 그대로 검색하고, 분야 단서(context)를 함께 넣는다.
+
+    후보를 보고 순서를 정해 sa_path로 기록한다. 이 호출이 '검색' 단계다. OpenAlex를 쓴다.
+    """
+    cfg, led, zot = ctx()
+    dup = _similar_job(led, "learn", sentence)
+    if dup and not force_new:
+        return f"⚠️ 비슷한 문장의 공부 작업이 이미 있습니다: **{dup['id']}** “{dup['sentence'][:60]}”. 그 작업을 이어 쓰거나, 다른 문장이면 force_new=true로 다시 부르세요."
+    key = cfg.openalex_api_key
+    job = _new_job(led, "learn", sentence, concepts=[c.strip() for c in concepts])
+    job["queries"] = list(job["concepts"])
+    notes = []
+    refs: list[dict] = []
+    if reading.strip():
+        doi, label = "", reading.strip()
+        if "10." in reading:
+            doi = norm_doi(reading)
+        else:
+            try:
+                it = zot.find(reading)
+            except SourceError:
+                it = None
+            if it:
+                doi, label = norm_doi(it["data"].get("DOI", "")), f"{store.cite_short(zot.to_paper(it))} · {it['data'].get('title', '')[:60]}"
+        if doi:
+            w = src.oa_work(doi, key)
+            if w:
+                label = f"{store.cite_short(w)} · {w['title'][:60]}"
+                ids = w.get("referenced_works") or []
+                for i in range(0, len(ids), 50):
+                    refs += src.oa_filter([f"ids.openalex:{'|'.join(ids[i:i + 50])}"], key, limit=50)
+                notes.append(f"읽는 논문의 참고문헌 {len(refs)}편을 OpenAlex에서 읽었습니다.")
+            else:
+                notes.append("읽는 논문을 OpenAlex에서 찾지 못해 참고문헌 층은 건너뜁니다.")
+        else:
+            notes.append("읽는 논문의 DOI를 알 수 없어 참고문헌 층은 건너뜁니다.")
+        job["reading"] = {"ref": reading.strip(), "label": label, "page": page.strip()}
+    ctx_terms = context.strip() or load_profile(cfg.field).get("context", "")
+    y0 = search.this_year() - recent_years
+    dmap = {}
+    try:
+        dmap = zot.by_doi()
+    except SourceError:
+        pass
+    seen: set[str] = set()
+    out = [f"## {job['id']} · 공부 후보", f"문장: “{job['sentence']}”", *notes]
+    total = 0
+    for ci, concept in enumerate(job["concepts"], start=1):
+        layers: dict[str, list[dict]] = {}
+        layers["reading"] = sorted([p for p in refs if _concept_match(concept, p)], key=lambda p: -(p.get("citations") or 0))[:per_layer]
+        q = f'"{concept}"' + (f" {ctx_terms}" if ctx_terms else "")
+        intro = src.oa_search(q, key, per_layer, ["type:review"])
+        if not intro:
+            pool = src.oa_search(f'"{concept}"', key, 25)
+            intro = [p for p in pool if any(w in (p.get("title") or "").lower() for w in ("tutorial", "overview", "introduction", "review", "survey", "primer"))]
+        layers["intro"] = intro[:per_layer]
+        cited = src.oa_search(q, key, 25, sort="cited_by_count:desc")
+        early = src.oa_search(q, key, 15, sort="publication_year:asc")
+        cand = {(p.get("doi") or norm_title(p.get("title", ""))): p for p in cited + early}
+        ranked = sorted(cand.values(), key=lambda p: -(p.get("citations") or 0))[: per_layer * 3]
+        titled = [p for p in ranked if _concept_match(concept, {"title": p.get("title")})]
+        layers["origin"] = sorted((titled + [p for p in ranked if p not in titled])[:per_layer], key=lambda p: p.get("year") or 9999)
+        rf = [f"from_publication_date:{y0}-01-01"]
+        recent = []
+        if layers["origin"] and layers["origin"][0].get("openalex_id"):
+            recent = src.oa_search(q, key, per_layer, rf + [f"cites:{layers['origin'][0]['openalex_id']}"])
+        if len(recent) < per_layer:
+            more = src.oa_search(q, key, per_layer * 2, rf)
+            have = {(p.get("doi") or norm_title(p.get("title", ""))) for p in recent}
+            recent += [p for p in more if (p.get("doi") or norm_title(p.get("title", ""))) not in have]
+        layers["recent"] = recent[:per_layer]
+        out += ["", f"### C{ci} · {concept}"]
+        letters = {"reading": "R", "intro": "I", "origin": "O", "recent": "N"}
+        for layer in ("reading", "intro", "origin", "recent"):
+            items = [p for p in layers[layer] if (p.get("doi") or norm_title(p.get("title", ""))) not in seen]
+            if layer == "reading" and not reading.strip():
+                continue
+            out.append(f"**{LAYER_KO[layer]}**" + ("" if items else " — 찾지 못함"))
+            for n, p in enumerate(items, start=1):
+                seen.add(p.get("doi") or norm_title(p.get("title", "")))
+                it = dmap.get(p.get("doi")) if p.get("doi") else None
+                if it:
+                    p["zotero_key"], p["citekey"] = it["key"], Zotero.citekey_of(it)
+                pid = f"C{ci}-{letters[layer]}{n}"
+                job["candidates"][pid] = {**search.strip_for_ledger(p), "concept": concept, "layer": layer}
+                ab = (p.get("abstract") or "")[:220]
+                oa = " · 공개 원문 있음" if p.get("pdf_urls") else ""
+                cit = f" · 피인용 {p['citations']}" if p.get("citations") is not None else ""
+                out.append(f"- **{pid}** · {store.paper_line(p)}{cit}{oa}" + (f"\n    - {ab}…" if ab else ""))
+                total += 1
+    store.set_stage(job, "search", f"OpenAlex 층별 검색: 개념 {len(job['concepts'])}개 → 후보 {total}편",
+                    [{"kind": "query", "ref": c, "label": f'"{c}"', "ok": None} for c in job["concepts"]]
+                    + ([{"kind": "query", "ref": job["reading"]["ref"], "label": "읽던 논문 " + job["reading"]["label"][:30], "ok": None}] if job.get("reading") else []))
+    store.write_job_note(cfg, job)
+    led.save()
+    out += ["", "---", f"다음: 사용자와 함께 읽을 순서를 정하고, 고른 문헌을 Zotero MCP로 저장한 뒤 sa_path(job_id='{job['id']}', steps=[{{id:'C1-I1', read:'2절', why:'개념 정의'}}, …], citekeys=[…])를 부르세요.",
+            "초록만 보고 이 개념을 설명하지 말고, 사용자가 읽을 문헌과 부분을 고르게 돕습니다."]
+    return "\n".join(out)
+
+
+class Step(BaseModel):
+    id: str = Field(description="sa_learn이 준 후보 ID. 예: 'C1-I1'")
+    read: str = Field(default="", description="읽을 부분. 예: '2절 정의', 'pp. 3-5'")
+    why: str = Field(default="", description="이 순서에 둔 이유 한 줄")
+
+
+@mcp.tool(name="sa_path", annotations=RW)
+@guarded
+def sa_path(
+    job_id: Annotated[str, Field(description="공부 작업 ID")],
+    steps: Annotated[list[Step], Field(description="읽는 순서대로", min_length=1)],
+    citekeys: Annotated[list[str], Field(description="Zotero에 저장한 문헌의 citekey(또는 DOI)")] = [],
+) -> str:
+    """읽기 순서를 기록하고(정리 단계) Zotero 저장을 확인한다(수집 단계). 작업 노트와 개념 노트(Concepts/)를 쓴다."""
+    cfg, led, zot = ctx()
+    job = led.get(job_id)
+    if job["mode"] != "learn":
+        return "오류: 근거 찾기 작업은 sa_note로 정리합니다."
+    bad = [s.id for s in steps if s.id.strip().upper() not in job["candidates"]]
+    if bad:
+        return f"오류: 없는 후보 ID: {', '.join(bad)}. 있는 ID: {', '.join(job['candidates'])}"
+    job["path"] = [{"id": s.id.strip().upper(), "read": s.read.strip(), "why": s.why.strip()} for s in steps]
+    lines = [f"## {job['id']} · 읽기 순서 {len(steps)}편"]
+    if citekeys:
+        arts, msgs = _zotero_artifacts(zot, job, citekeys)
+        store.set_stage(job, "collect", f"Zotero {sum(1 for a in arts if a['ok'])}편 확인", arts, replace=True)
+        lines += ["Zotero 확인:", *msgs]
+    path = store.write_job_note(cfg, job)
+    concept_paths = []
+    for c in job.get("concepts", []):
+        if any(job["candidates"][s["id"]].get("concept") == c for s in job["path"]):
+            concept_paths.append(store.write_concept_note(cfg, job, c))
+    arts = [{"kind": "note", "ref": store.rel(cfg, path), "label": path.stem, "ok": True}] + [{"kind": "note", "ref": store.rel(cfg, p), "label": p.stem, "ok": True} for p in concept_paths]
+    store.set_stage(job, "note", f"읽기 순서 {len(steps)}편 · 개념 노트 {len(concept_paths)}개", arts, replace=True)
+    store.write_job_note(cfg, job)
+    led.save()
+    for i, s in enumerate(job["path"], start=1):
+        p = job["candidates"][s["id"]]
+        lines.append(f"{i}. {s['id']} · {store.paper_line(p)}" + (f" — {s['read']}" if s["read"] else ""))
+    lines.append(f"작업 노트: [[{path.stem}]] · 개념 노트: " + (", ".join(f"[[{p.stem}]]" for p in concept_paths) or "-"))
+    if not citekeys:
+        lines.append("⚠️ Zotero 수집을 기록하지 않았습니다. 저장한 문헌이 있으면 citekeys와 함께 다시 부르세요.")
+    lines.append(f"다음: 읽고 이해한 내용을 사용자의 말로 한두 문장 정리해 sa_finish(job_id='{job['id']}', output='…')로 기록하세요.")
+    return "\n".join(lines)
+
+
+# ======================================================================
+# 마무리·일지
+# ======================================================================
+@mcp.tool(name="sa_finish", annotations=RW)
+@guarded
+def sa_finish(
+    job_id: Annotated[str, Field(description="작업 ID")],
+    output: Annotated[str, Field(description="산출물. 집필: 원고에 실제로 넣은 문장(인용 번호 포함). 공부: 사용자가 이해한 내용 한두 문장.", min_length=5)],
+    file: Annotated[str, Field(description="원고 파일이나 공부 노트의 경로(선택). 있으면 존재를 확인한다")] = "",
+    close_incomplete: Annotated[bool, Field(description="단계가 빠져도 닫는다. 닫으면 1회로 인정되지 않는다")] = False,
+) -> str:
+    """산출 단계를 기록하고 작업을 마친다. 네 단계(검색 · Zotero 수집 · Obsidian 정리 · 산출)에 확인된 산출물이 모두 있으면 1회로 인정하고 일지용 한 줄을 돌려준다."""
+    cfg, led, _ = ctx()
+    job = led.get(job_id)
+    arts = [{"kind": "text", "ref": output.strip()[:200], "label": "“" + output.strip()[:40] + ("…”" if len(output.strip()) > 40 else "”"), "ok": None}]
+    if file.strip():
+        p = Path(file.strip())
+        arts.append({"kind": "file", "ref": str(p), "label": p.name, "ok": p.is_file()})
+    store.set_stage(job, "output", "원고 반영" if job["mode"] == "find" else "공부 정리", arts, replace=True)
+    job["result"] = output.strip()
+    miss = store.missing_stages(cfg, job)
+    if miss and not close_incomplete:
+        store.write_job_note(cfg, job)
+        led.save()
+        return "아직 1회로 인정할 수 없습니다. 빠진 것:\n" + "\n".join(f"- {m}" for m in miss) + "\n실제로 한 단계만 보완한 뒤 다시 sa_finish를 부르세요."
+    job["status"], job["finished_at"], job["counted"] = "finished", store.now(), not miss
+    store.write_job_note(cfg, job)
+    monday = store.week_monday(dt.date.fromisoformat(job["date"]))
+    wnote = store.write_weekly_note(cfg, led, monday)
+    led.save()
+    w = store.week_summary(cfg, led, monday)
+    head = f"**{job['id']}** 완료 · 1회 인정." if job["counted"] else f"**{job['id']}** 닫음 · 단계가 빠져 인정되지 않습니다."
+    over = f"\n⚠️ 이번 주 상한({w['cap']}회)을 넘었습니다. 기록은 남지만 횟수로는 인정되지 않습니다." if w["counted"] > w["cap"] else ""
+    return f"{head}\n\n일지용 한 줄:\n> {store.log_line(cfg, job)}\n\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]{over}"
+
+
+@mcp.tool(name="sa_jobs", annotations=RO)
+@guarded
+def sa_jobs(
+    open_only: Annotated[bool, Field(description="끝내지 않은 작업만")] = False,
+    limit: Annotated[int, Field(ge=1, le=50)] = 10,
+) -> str:
+    """최근 작업 목록과 단계별 진행을 보여 준다."""
+    cfg, led, _ = ctx()
+    jobs = [j for j in led.jobs.values() if not open_only or j["status"] == "open"][-limit:]
+    if not jobs:
+        return "작업이 없습니다."
+    lines = ["| 작업 | 모드 | 문장 | 단계 | 상태 |", "| --- | --- | --- | --- | --- |"]
+    for j in reversed(jobs):
+        done = "".join("●" if j["stages"].get(s) else "○" for s in cfg.stage_ids)
+        st = "인정" if j.get("counted") else ("닫음" if j["status"] == "finished" else "진행중")
+        lines.append(f"| {j['id']} | {'근거' if j['mode'] == 'find' else '공부'} | {store.md(j['sentence'][:40])} | {done} | {st} |")
+    return "\n".join(lines)
+
+
+@mcp.tool(name="sa_weekly_log", annotations=RW)
+@guarded
+def sa_weekly_log(
+    date: Annotated[str, Field(description="그 주에 속한 날짜(YYYY-MM-DD). 비우면 이번 주")] = "",
+    export_docx: Annotated[bool, Field(description="참이면 '주간 사용 일지 서식' docx를 채워 저장")] = False,
+) -> str:
+    """한 주의 작업을 일지 표로 보여 주고 주간 노트를 갱신한다. export_docx면 수업 서식 docx를 만든다(인정된 작업만)."""
+    cfg, led, _ = ctx()
+    monday = store.week_monday(dt.date.fromisoformat(date) if date else dt.date.today())
+    w = store.week_summary(cfg, led, monday)
+    note = store.write_weekly_note(cfg, led, monday)
+    lines = [f"## 주간 사용 일지 · {monday:%Y-%m-%d} 주", f"끝까지 수행 {w['counted']}회 · 인정 {w['recognized']}/{w['cap']}회 · 노트 [[{note.stem}]]", "", "| 날짜 | 단계별 기록 | 인정 |", "| --- | --- | --- |"]
+    for j in w["jobs"]:
+        d = dt.date.fromisoformat(j["date"])
+        lines.append(f"| {d.month}/{d.day} | {store.md(store.log_line(cfg, j).split(' · ', 1)[1])} | {'○' if j.get('counted') else '× ' + '; '.join(store.missing_stages(cfg, j))} |")
+    if not w["jobs"]:
+        lines.append("| - | 이 주의 작업이 없습니다. | - |")
+    if export_docx:
+        from .weekly import export_docx as _export
+
+        lines += ["", f"docx 저장: `{_export(cfg, led, monday)}` (화면 캡쳐 1장은 직접 붙이세요)"]
+    return "\n".join(lines)
+
+
+# ======================================================================
+# 원고 훑기
+# ======================================================================
+@mcp.tool(name="sa_scan", annotations=RO)
+@guarded
+def sa_scan(
+    path: Annotated[str, Field(description="원고 파일 경로(.docx .md .txt .pdf .hwp .hwpx)")],
+    limit: Annotated[int, Field(ge=1, le=100)] = 40,
+) -> str:
+    """원고에서 인용 없이 선행 연구·정의·일반적 사실을 말하는 것으로 보이는 문장을 고른다(서론부터 참고문헌 앞까지).
+
+    규칙 기반 후보이므로 사람이 고른다. 고른 문장마다 sa_find를 따로 부른다. 이 도구만으로는 작업이 기록되지 않는다.
+    """
+    paras = docs.read_paragraphs(path)
+    rows = docs.scan(paras, limit)
+    if not rows:
+        return f"`{Path(path).name}`: 인용이 필요해 보이는 문장을 찾지 못했습니다(문단 {len(paras)}개)."
+    lines = [f"## `{Path(path).name}` · 인용이 필요해 보이는 문장 {len(rows)}개", "", "| # | 위치 | 문장 | 단서 |", "| --- | --- | --- | --- |"]
+    for r in rows:
+        lines.append(f"| {r['n']} | {store.md(r['section'][:20])} | {store.md(r['sentence'][:160])} | {r['cue']} |")
+    lines.append("\n자기 결과를 말하는 문장이나 이미 상식인 문장은 빼고 고르세요.")
+    return "\n".join(lines)
+
+
+# ======================================================================
+# 프롬프트
+# ======================================================================
+@mcp.prompt(name="cite_sentence", description="원고 문장 하나에 근거를 찾아 인용을 단다(집필 1회).")
+def cite_sentence(sentence: str, manuscript: str = "") -> str:
+    return f"""다음 문장의 근거를 SourceAnchor로 찾아 주세요: “{sentence}”
+1. 문장의 핵심 주장을 한 줄로 쓰고, 영어 검색어 2~3개와 영어 번역 문장을 만든 뒤 sa_find를 부릅니다{f" (manuscript='{manuscript}')" if manuscript else ""}.
+2. 후보 구절만 보고 논문마다 판정해 sa_judge로 기록합니다. 인용문은 구절에서 글자 그대로 옮기고, 초록만 있으면 세부 내용은 cannot_assess로 둡니다.
+3. 판정 결과를 표로 보여 주고, 어떤 문헌을 인용할지 저에게 묻습니다. 뒷받침이 없으면 없다고 말하고 문장을 어떻게 고칠지 제안합니다.
+4. 제가 고른 문헌만 Zotero MCP로 저장하고 sa_note(citekeys=…)를 부릅니다.
+5. 인용 번호를 넣은 문장을 제안하고, 제가 원고에 넣었다고 하면 sa_finish로 마무리합니다."""
+
+
+@mcp.prompt(name="study_sentence", description="이해가 안 되는 문장의 개념을 공부할 읽기 순서를 만든다(공부 1회).")
+def study_sentence(sentence: str, reading: str = "", page: str = "") -> str:
+    return f"""이 문장이 이해가 안 됩니다: “{sentence}”{f" (읽던 논문: {reading}, {page})" if reading else ""}
+1. 이해하려면 알아야 할 개념 1~3개를 영어로 뽑아 sa_learn을 부릅니다{f" (reading='{reading}')" if reading else ""}.
+2. 층별 후보에서 입문 → 원전 → 최신 순서로 3~5편을 골라, 각 문헌에서 읽을 부분과 이유를 제안하고 저에게 확인받습니다.
+3. 제가 고른 문헌만 Zotero MCP로 저장하고 sa_path로 기록합니다.
+4. 제가 읽고 정리한 내용을 sa_finish로 기록합니다. 문헌을 읽지 않은 채 개념을 지어내 설명하지 않습니다."""
+
+
+@mcp.prompt(name="scan_manuscript", description="원고에서 인용이 필요한 문장을 골라 하나씩 근거를 찾는다.")
+def scan_manuscript(path: str) -> str:
+    return f"""원고 `{path}`에서 인용이 필요한 문장을 찾아 주세요.
+1. sa_scan으로 후보를 받고, 자기 결과를 말하는 문장은 빼고 보여 줍니다.
+2. 제가 고른 문장마다 cite_sentence 절차를 한 번씩 따로 돌립니다(문장 하나 = 작업 하나)."""
+
+
+def main() -> None:
+    mcp.run()
+
+
+if __name__ == "__main__":
+    main()

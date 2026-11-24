@@ -1,4 +1,4 @@
-"""임시 볼트와 가짜 Zotero로 핵심 동작을 확인한다. 실제 볼트·Zotero는 건드리지 않는다."""
+"""네트워크 없이 핵심 동작을 확인한다. 검색 출처와 Zotero는 가짜로 바꾸고, 볼트는 임시 폴더를 쓴다."""
 
 from __future__ import annotations
 
@@ -7,193 +7,184 @@ from pathlib import Path
 
 import pytest
 
-ITEMS = [
-    {
-        "key": "AAAA1111",
-        "data": {
-            "key": "AAAA1111", "itemType": "journalArticle", "citationKey": "wangIntegrity2022",
-            "title": "Integrity monitoring for precise orbit determination of LEO satellites",
-            "creators": [
-                {"creatorType": "author", "firstName": "Kan", "lastName": "Wang"},
-                {"creatorType": "author", "firstName": "Ahmed", "lastName": "El-Mowafy"},
-                {"creatorType": "author", "firstName": "Chris", "lastName": "Rizos"},
-            ],
-            "date": "2022-01", "publicationTitle": "GPS Solutions", "volume": "26", "pages": "32",
-            "DOI": "10.1007/s10291-021-01200-4", "collections": [],
-        },
-    },
-    {
-        "key": "BBBB2222",
-        "data": {
-            "key": "BBBB2222", "itemType": "conferencePaper", "citationKey": "decleeneDefining2000",
-            "title": "Defining pseudorange integrity - overbounding",
-            "creators": [{"creatorType": "author", "firstName": "Bruce", "lastName": "DeCleene"}],
-            "date": "2000", "proceedingsTitle": "Proceedings of the 13th International Technical Meeting of the Satellite Division of The Institute of Navigation (ION GPS 2000)",
-            "place": "Salt Lake City, UT", "pages": "1916–1924", "collections": [],
-        },
-    },
-    {
-        "key": "CCCC3333",
-        "data": {
-            "key": "CCCC3333", "itemType": "journalArticle", "citationKey": "hanMethodology2018",
-            "title": "Methodology for evaluating SBAS satellite correction",
-            "creators": [{"creatorType": "author", "firstName": f, "lastName": l} for f, l in [
-                ("Deok-Hwa", "Han"), ("Dong-Uk", "Kim"), ("Jung-Beom", "Kim"), ("Chang-Don", "Kee"), ("Kwang-Sik", "Choi"), ("Mi-Young", "Shin")]],
-            "date": "2018", "publicationTitle": "Journal of Positioning, Navigation, and Timing", "volume": "7", "pages": "277-284",
-            "DOI": "https://doi.org/10.11003/JPNT.2018.7.4.277", "collections": [],
-        },
-    },
+from sourceanchor import docs, fulltext, search, server, sources
+from sourceanchor.text import expand_query, find_quote, load_profile, looks_like_references, rank_passages, tokens
+
+PAGES = [
+    {"page": 1, "label": "419", "text": "Abstract\n\nPrecise orbit determination of low Earth orbit (LEO) satellites is a key requirement.\n\nWe use a Kalman filter."},
+    {"page": 2, "label": "420", "text": "In the interest of a technically lean solution we revisit the use of broad-\ncast ephemerides as the sole source of GNSS orbit and clock information of precise real-time orbit determination.\n\nThe signal-in-space range error of Galileo is at the 10 to 20 cm level."},
+    {"page": 3, "label": "421", "text": "Results show a one-decimeter accuracy.\n\nR E F E R E N C E S\nMontenbruck, O., & Steigenberger, P. (2018). Multi-GNSS. Adv. Space Res., 61(12), 3020-3038."},
 ]
+
+
+# ---------- 인용문 ----------
+def test_quote_found_across_hyphenation_and_case():
+    r = find_quote("we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information", PAGES)
+    assert r["found"] and r["page"] == 2 and r["label"] == "420"
+
+
+def test_quote_with_ellipsis_in_order():
+    assert find_quote("we revisit the use of broadcast ephemerides … precise real-time orbit determination", PAGES)["found"]
+    # 순서가 바뀌면 거부
+    assert not find_quote("precise real-time orbit determination … we revisit the use of broadcast ephemerides", PAGES)["found"]
+
+
+def test_fabricated_quote_rejected():
+    r = find_quote("LEO satellites can determine their orbits in real time using only GPS", PAGES)
+    assert not r["found"] and "원문에 없는" in r["reason"]
+
+
+def test_short_quote_rejected():
+    assert not find_quote("Kalman filter", PAGES)["found"]
+
+
+# ---------- 원문 처리 ----------
+def test_cut_references_spaced_heading():
+    pages = [{"page": i, "label": "", "text": "body text " * 50} for i in range(1, 4)] + [PAGES[2]]
+    cut = fulltext.cut_references(pages)
+    assert "Montenbruck, O." not in cut[-1]["text"] and "one-decimeter" in cut[-1]["text"]
+
+
+def test_reference_like_window_detected():
+    refs = "Kim, J., & Kim, M. (2018). Orbit determination. GPS Solut., 22, 1-10. Wang, K., El-Mowafy, A. (2022). URE and URA. Adv. Space Res., 70, 2412. Blanch, J. (2018). Gaussian bounds. IEEE TAES. Hauschild, A. (2021). Precise real-time. NAVIGATION, 68."
+    assert looks_like_references(refs)
+    assert not looks_like_references(PAGES[1]["text"])
+
+
+def test_synonym_expansion_finds_long_form():
+    prof = load_profile("navigation")
+    words = expand_query(tokens("SISRE Galileo"), prof["synonyms"])
+    top = rank_passages(PAGES, words, 1)
+    assert top and "signal-in-space range error" in top[0]["text"]
+
+
+# ---------- 원고 훑기 ----------
+def test_scan_picks_uncited_background_sentences(tmp_path):
+    f = tmp_path / "draft.md"
+    f.write_text(
+        "Ⅰ. 서 론\n"
+        "최근 LEO 위성군을 PNT 보강에 활용하는 방안이 제안되고 있다 [1]. 위성 기반 측위의 무결성 감시는 안전 필수 응용에서 반드시 필요하다.\n"
+        "본 논문에서는 위성별 통계치를 도출한다. 그림 3은 결과를 보여 준다.\n"
+        "참고문헌\n[1] A. B, \"x,\" 2020.\n",
+        encoding="utf-8",
+    )
+    rows = docs.scan(docs.read_paragraphs(str(f)))
+    sents = [r["sentence"] for r in rows]
+    assert sents == ["위성 기반 측위의 무결성 감시는 안전 필수 응용에서 반드시 필요하다."]
+
+
+def test_merge_broken_pdf_lines():
+    assert docs.merge_broken(["무결성 감시에서는 보호수준을", "계산한다.", "Ⅱ. 방법"]) == ["무결성 감시에서는 보호수준을 계산한다.", "Ⅱ. 방법"]
+
+
+# ---------- 전체 흐름 ----------
+class FakeZotero:
+    ITEM = {"key": "AAAA1111", "data": {"key": "AAAA1111", "itemType": "journalArticle", "citationKey": "hauschildPrecise2021",
+                                         "title": "Precise real-time navigation of LEO satellites using GNSS broadcast ephemerides",
+                                         "creators": [{"creatorType": "author", "lastName": "Hauschild"}, {"creatorType": "author", "lastName": "Montenbruck"}],
+                                         "date": "2021", "DOI": "10.1002/navi.416"}}
+
+    def __init__(self, *a, **k):
+        pass
+
+    def search(self, q, limit=10):
+        return []
+
+    def all_items(self):
+        return [self.ITEM]
+
+    def by_doi(self):
+        return {"10.1002/navi.416": self.ITEM}
+
+    def by_title(self):
+        return {}
+
+    def find(self, ref):
+        return self.ITEM if ref in ("hauschildPrecise2021", "10.1002/navi.416") else None
+
+    def suggest(self, ref, n=5):
+        return ["hauschildPrecise2021"]
+
+    def to_paper(self, item):
+        return sources.Zotero.to_paper(sources.Zotero(), item)
+
+    def pdf_paths(self, key, citekey=""):
+        return []
+
+    def ping(self):
+        return {"ok": True, "items": 1}
 
 
 @pytest.fixture()
 def env(tmp_path, monkeypatch):
     vault = tmp_path / "vault"
-    (vault / "1. Concept").mkdir(parents=True)
-    (vault / "1. Concept" / "Overbounding.md").write_text("# Overbounding\n", encoding="utf-8")
-    (vault / "2. Paper Review" / "서머리").mkdir(parents=True)
-    (vault / "2. Paper Review" / "서머리" / "Wang et al. 2022.md").write_text(
-        "---\ntitle: x\ndoi: 10.1007/s10291-021-01200-4\n---\n# Wang\n", encoding="utf-8")
-    csv = tmp_path / "summary.csv"
-    csv.write_text(
-        "h_km,sigma_SISRE_max_m,sigma_SISRE_max_prn\n0,0.892490861601365,G15\n500,0.939744929756407,G15\n", encoding="utf-8")
-    cfg = tmp_path / "cfg.json"
-    cfg.write_text(json.dumps({"vault": str(vault), "student_name": "테스트", "journal": "jant"}), encoding="utf-8")
-    monkeypatch.setenv("PAPERTRAIL_CONFIG", str(cfg))
-    monkeypatch.delenv("PAPERTRAIL_VAULT", raising=False)
+    vault.mkdir()
+    cfgf = tmp_path / "cfg.json"
+    cfgf.write_text(json.dumps({"vault": str(vault), "student_name": "테스트"}), encoding="utf-8")
+    monkeypatch.setenv("SOURCEANCHOR_CONFIG", str(cfgf))
+    monkeypatch.setattr(server, "Zotero", FakeZotero)
+    paper = {"doi": "10.1002/navi.416", "title": "Precise real-time navigation of LEO satellites using GNSS broadcast ephemerides",
+             "authors": ["Hauschild", "Montenbruck"], "year": 2021, "venue": "NAVIGATION", "abstract": "", "citations": 50,
+             "type": "article", "pdf_urls": [], "openalex_id": "W1", "snippets": []}
+    monkeypatch.setattr(sources, "oa_search", lambda *a, **k: [dict(paper)])
+    monkeypatch.setattr(sources, "s2_search", lambda *a, **k: [])
+    monkeypatch.setattr(sources, "s2_snippets", lambda *a, **k: [])
 
-    from papertrail_mcp import zotero
+    def fake_acquire(p, cache_dir, zot, email="", max_mb=40, refresh=False):
+        res = {"level": "fulltext", "origin": "test", "pages": PAGES}
+        path = cache_dir / "texts" / f"{fulltext.paper_key(p)}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(res), encoding="utf-8")
+        return res
 
-    monkeypatch.setattr(zotero.Zotero, "all_items", lambda self, max_age=30.0: ITEMS)
-    monkeypatch.setattr(zotero.Zotero, "pdf_paths", lambda self, item: [])
-    return {"vault": vault, "csv": csv, "tmp": tmp_path}
-
-
-def test_jpnt_reference_format():
-    from papertrail_mcp import jpnt
-
-    abbrev = {"GPS Solutions": "GPS Solut.", "Journal of Positioning, Navigation, and Timing": "JPNT"}
-    refs = jpnt.build_reference_list(ITEMS, abbrev)
-    assert [r["citekey"] for r in refs] == ["decleeneDefining2000", "hanMethodology2018", "wangIntegrity2022"]  # 알파벳순
-    by = {r["citekey"]: r for r in refs}
-    assert by["wangIntegrity2022"]["reference"] == (
-        "Wang, K., El-Mowafy, A., & Rizos, C. 2022, Integrity monitoring for precise orbit determination of LEO satellites, "
-        "GPS Solut., 26, 32. https://doi.org/10.1007/s10291-021-01200-4")
-    assert by["wangIntegrity2022"]["parenthetical"] == "(Wang et al. 2022)"
-    assert by["decleeneDefining2000"]["reference"].endswith("Salt Lake City, UT, pp.1916-1924")
-    assert ", in Proceedings of the 13th" in by["decleeneDefining2000"]["reference"]
-    # 6명 이상: 5명 + et al., 하이픈 이름의 머리글자
-    assert by["hanMethodology2018"]["reference"].startswith("Han, D.-H., Kim, D.-U., Kim, J.-B., Kee, C.-D., Choi, K.-S., et al. 2018,")
-    assert "JPNT, 7, 277-284. https://doi.org/10.11003/JPNT.2018.7.4.277" in by["hanMethodology2018"]["reference"]
+    monkeypatch.setattr(fulltext, "acquire", fake_acquire)
+    return vault
 
 
-def test_number_matching():
-    from papertrail_mcp.verify import number_matches
-
-    assert number_matches("0.940", 0.939744929756407)[0]
-    assert not number_matches("0.941", 0.939744929756407)[0]
-    assert number_matches("94.0", 0.939744929756407, scale=100)[0]
-    assert number_matches("10,080", 10080.0)[0]
-    assert number_matches("1.2×10^-5", 1.24e-5)[0]
-    assert not number_matches("1.2×10^-5", 1.3e-5)[0]
-
-
-def test_run_counts_only_when_all_stages_verified(env):
-    from papertrail_mcp import server as s
-
-    out = s.pt_init_vault()
-    assert "PaperTrail" in out
-    out = s.pt_run_start(purpose="서론 근거: LEO POD 무결성 선행연구", manuscript="JPNT 테스트 원고", target="1. INTRODUCTION")
-    rid = out.split("**")[1]
-    s.pt_run_stage(run_id=rid, stage="search", summary="Semantic Scholar 검색 12편", artifacts=['query:"LEO POD integrity" 12편'])
-    # 없는 citekey는 확인 실패 → 인정 불가
-    out = s.pt_run_stage(run_id=rid, stage="collect", summary="Zotero 저장 1편", artifacts=["zotero:noSuchKey2020"])
-    assert "❌" in out
-    s.pt_run_stage(run_id=rid, stage="note", summary="개념 노트 연결", artifacts=["note:Overbounding"])
-    out = s.pt_run_finish(run_id=rid)
-    assert "인정할 수 없습니다" in out and "산출·검증" in out and "noSuchKey2020" in out
-
-    # 보완: 올바른 citekey와 데이터 근거 주장
-    out = s.pt_run_stage(run_id=rid, stage="collect", summary="Zotero 저장 1편", artifacts=["zotero:wangIntegrity2022"])
-    assert "Wang et al. 2022" in out
-    out = s.pt_claim_add(
-        manuscript="JPNT 테스트 원고", statement="500 km에서 σ_SISRE 최댓값은 0.940 m이다.", source_kind="data",
-        value="0.940", unit="m", section="3. RESULTS", concepts=["Overbounding"], run_id=rid,
-        data_file=str(env["csv"]), column="sigma_SISRE_max_m", filter={"h_km": "500"})
-    assert "C-001" in out and "검증됨" in out
-    s.pt_run_stage(run_id=rid, stage="output", summary="결과 문장 반영·검증", artifacts=["claim:C-001", f"file:{env['csv']}"])
-    # 실패했던 산출물이 남아 있으면 여전히 불인정이어야 한다
-    out = s.pt_run_finish(run_id=rid)
-    assert "인정할 수 없습니다" in out
+def test_find_judge_note_finish(env):
+    out = server.sa_find(sentence="LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다.", queries=["real-time LEO orbit determination broadcast ephemerides"],
+                         sentence_en="LEO satellites determine orbits in real time with broadcast ephemerides.")
+    assert "P1" in out and "전문" in out
+    jid = out.split("## ")[1].split(" ·")[0]
+    J = server.Judgment
+    r = server.sa_judge(jid, [J(paper="P1", verdict="supports", quote="we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information"),
+                              J(paper="P1", verdict="partial", quote="this sentence is not in the paper at all, really")])
+    assert "거부된 판정" in r
+    # 거부된 두 번째 판정은 첫 판정을 덮어쓰지 않는다
+    led = server.Ledger(server.load_config())
+    assert led.jobs[jid]["judgments"]["P1"]["verdict"] == "supports"
+    assert led.jobs[jid]["judgments"]["P1"]["where"] == "p. 420 (PDF 2쪽)"
+    r = server.sa_note(jid, ["hauschildPrecise2021"])
+    assert "✅ hauschildPrecise2021" in r and "↔ P1" in r
+    r = server.sa_finish(jid, "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [3].")
+    assert "1회 인정" in r
+    note = next((env / "14. SourceAnchor" / "Evidence").glob("*.md")).read_text(encoding="utf-8")
+    assert "we revisit the use of broadcast ephemerides" in note and "counted: true" in note
+    # 같은 문장으로 새 작업을 만들려 하면 경고
+    assert "이미 있습니다" in server.sa_find(sentence="LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다", queries=["x y"])
 
 
-def test_full_cycle_and_weekly(env):
-    from papertrail_mcp import server as s
-    from papertrail_mcp.config import load_config
-    from papertrail_mcp.store import Ledger
-
-    s.pt_init_vault()
-    rid = s.pt_run_start(purpose="결과 수치 근거 등록", manuscript="JPNT 테스트 원고").split("**")[1]
-    s.pt_run_stage(run_id=rid, stage="search", summary="OpenAlex 검색 5편", artifacts=["query:overbounding 5편"])
-    s.pt_run_stage(run_id=rid, stage="collect", summary="Zotero 확인 1편", artifacts=["zotero:wangIntegrity2022"])
-    out = s.pt_lit_note(citekey="wangIntegrity2022")
-    assert "기존 문헌 노트" in out and "Wang et al. 2022" in out  # doi로 기존 노트를 찾는다
-    out = s.pt_claim_add(manuscript="JPNT 테스트 원고", statement="틀린 값 0.950 m", source_kind="data", value="0.950",
-                         data_file=str(env["csv"]), column="sigma_SISRE_max_m", filter={"h_km": "500"}, run_id=rid)
-    assert "불일치" in out
-    out = s.pt_claim_add(manuscript="JPNT 테스트 원고", statement="최대 위성은 G15", source_kind="data", value="G15",
-                         data_file=str(env["csv"]), column="sigma_SISRE_max_prn", filter={"h_km": "500"}, run_id=rid)
-    assert "검증됨" in out
-    s.pt_run_stage(run_id=rid, stage="note", summary="주장 2건 등록", artifacts=["claim:C-001", "claim:C-002"])
-    s.pt_run_stage(run_id=rid, stage="output", summary="결과 절 반영", artifacts=[f"file:{env['csv']}"])
-    out = s.pt_run_finish(run_id=rid, result="테스트")
-    assert "1회 인정" in out and "인정 1/10" in out
-    assert "OpenAlex 검색 5편" in out and "→" in out
-
-    led = Ledger(load_config())
-    run = led.runs[rid]
-    note = (env["vault"] / run["note"]).read_text(encoding="utf-8")
-    assert "counted: true" in note and "[[JPNT 테스트 원고]]" in note and "[[C-001" in note
-    claim_note = (env["vault"] / led.claims["C-001"]["note"]).read_text(encoding="utf-8")
-    assert "status: 불일치" in claim_note and "[[JPNT 테스트 원고]]" in claim_note
-
-    assert "불일치 1" in s.pt_claim_verify()
-    assert "○" in s.pt_weekly_log()
-    assert "C-001" in s.pt_claim_list(only_problems=True) and "C-002" not in s.pt_claim_list(only_problems=True)
+def test_missing_collect_not_counted(env):
+    out = server.sa_find(sentence="GNSS 무결성 감시는 보호수준을 계산한다.", queries=["GNSS integrity protection level"])
+    jid = out.split("## ")[1].split(" ·")[0]
+    server.sa_judge(jid, [server.Judgment(paper="P1", verdict="related", reason="다른 주제")])
+    server.sa_note(jid, [])
+    r = server.sa_finish(jid, "문장을 고쳤다.")
+    assert "인정할 수 없습니다" in r and "Zotero 수집" in r
+    r = server.sa_note(jid, ["noSuchKey"])
+    assert "❌ noSuchKey" in r
+    assert "인정할 수 없습니다" in server.sa_finish(jid, "문장을 고쳤다.")
 
 
-def test_manuscript_audit_and_jpnt_check(env):
-    from papertrail_mcp import server as s
+def test_judge_requires_quote(env):
+    out = server.sa_find(sentence="방송궤도력의 SISRE는 위성마다 다르다고 알려져 있다.", queries=["broadcast SISRE per satellite"])
+    jid = out.split("## ")[1].split(" ·")[0]
+    r = server.sa_judge(jid, [server.Judgment(paper="P1", verdict="supports", quote="")])
+    assert "인용문이 필요합니다" in r
 
-    s.pt_init_vault()
-    s.pt_claim_add(manuscript="JPNT 테스트 원고", statement="max is 0.940 m", source_kind="data", value="0.940", unit="m",
-                   data_file=str(env["csv"]), column="sigma_SISRE_max_m", filter={"h_km": "500"})
-    draft = env["tmp"] / "draft.md"
-    draft.write_text(
-        "\n".join([
-            "ABSTRACT",
-            "We derive overbounding parameters for 27 satellites.",
-            "KEYWORDS: GPS, SISRE, overbounding",
-            "1. INTRODUCTION",
-            "Integrity monitoring of LEO POD was proposed by Wang et al. (2022) and overbounding by DeCleene (2000). "
-            "Another study (Montenbruck et al. 2018, Wang et al. 2022) is relevant. Numbered style [1] is wrong.",
-            "2. RESULTS",
-            "The largest bound at 500 km is 0.940 m for G15, and the median is 0.696 m. See Figure 2 and Fig. 1. 27 satellites were used.",
-            "3. CONCLUSIONS",
-            "Done in August 2025.",
-            "REFERENCES",
-            "Wang, K., El-Mowafy, A., & Rizos, C. 2022, Integrity monitoring for precise orbit determination of LEO satellites, GPS Solut., 26, 32",
-            "DeCleene, B. 2000, Defining pseudorange integrity - overbounding, in Proceedings of ION GPS 2000, pp.1916-1924",
-            "Heng, L. 2011, Statistical characterization of GPS signal-in-space errors, in Proceedings of ION ITM 2011, pp.312-319",
-        ]), encoding="utf-8")
-    out = s.pt_manuscript_audit(path=str(draft), manuscript="JPNT 테스트 원고")
-    assert "| 0.696 | m |" in out          # 근거 없는 수치
-    assert "| 0.940 m |" in out            # 근거 있는 수치
-    assert "- Montenbruck 2018" in out     # 참고문헌에 없는 인용
-    assert "Heng, L. 2011" in out          # 인용되지 않은 참고문헌 (Zotero에도 없음)
-    assert "- August 2025" not in out      # 날짜를 인용으로 오인하지 않는다
-    assert "- Wang 2022" not in out
 
-    out = s.pt_journal_check(path=str(draft), journal="jpnt")
-    assert "번호식 인용" in out and "그림 인용 표기" in out and "참고문헌 순서" in out
-    assert "AUTHOR CONTRIBUTIONS" in out and "AI 사용 선언" in out
+def test_pool_merges_by_doi_and_title():
+    pool = search.Pool()
+    a = pool.add({"doi": "10.1/x", "title": "A long enough title for matching", "authors": ["Kim"], "pdf_urls": [], "snippets": []}, "openalex", 0)
+    b = pool.add({"doi": "", "title": "A long enough title for matching", "authors": ["Kim", "Lee"], "pdf_urls": ["u"], "snippets": []}, "s2", 3)
+    assert a is b and len(pool.items) == 1 and a["hits"] == {"openalex": 0, "s2": 3} and a["pdf_urls"] == ["u"]
