@@ -219,7 +219,9 @@ def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
         where = " ".join(x for x in (job.get("manuscript", ""), job.get("target", "")) if x)
         if job["mode"] == "find":
             return f"{label}: {where + '에 ' if where else '원고에 '}\"{text}\" 반영" + (f" ({', '.join(files)})" if files else "")
-        return f"{label}: 공부 정리 \"{text}\"" + (f" ({', '.join(files)})" if files else "")
+        if files:
+            return f"{label}: {'·'.join(f'「{Path(f).stem}」' for f in files)} · 이해한 내용 \"{text}\""
+        return f"{label}: 이해한 내용 \"{text}\""
     names = [a.get("label") or a["ref"] for a in ok_arts]
     return f"{label}: {st['summary']}" + (f" ({', '.join(names[:3])})" if names else "")
 
@@ -237,10 +239,45 @@ def verdict_counts(job: dict) -> dict:
 
 
 # ---------- 노트 ----------
+def study_keyword(job: dict) -> str:
+    """공부 작업 노트·공부 노트 제목에 넣을 키워드: 사용자가 준 keyword, 없으면 가장 짧은 개념, 없으면 문장 앞부분."""
+    kw = job.get("keyword") or min(job.get("concepts") or [""], key=len) or job["sentence"]
+    return safe_name(kw, 30) or "공부"
+
+
+def note_prefix(job: dict) -> str:
+    return "근거 노트" if job["mode"] == "find" else f"작업 노트({study_keyword(job)})"
+
+
+NOTE_NO_RE = re.compile(r"^(?:근거 노트|작업 노트\(.*\))_(\d{4}-\d{2}-\d{2})_(\d+)$")
+
+
+STUDY_DIR_RE = re.compile(r"^.+_(\d{4}-\d{2}-\d{2})_(\d+)$")
+
+
 def job_note_path(cfg: Config, job: dict) -> Path:
-    sub = "Evidence" if job["mode"] == "find" else "Study"
-    short = "J" + job["id"].rsplit("-", 1)[1]
-    return cfg.sa_path / sub / f"{job['date']} {short} {safe_name(job['sentence'], 50)}.md"
+    """집필: Evidence/'근거 노트_날짜_n.md'.
+    공부: Study/'키워드_날짜_n'/ 폴더 안의 '작업 노트(키워드)_날짜_n.md' (산출물인 공부 노트도 같은 폴더에 들어간다).
+    n은 그날 같은 종류 작업의 순번(이미 있는 번호 다음)."""
+    if job["mode"] == "find":
+        folder = cfg.sa_path / "Evidence"
+        used = [int(m.group(2)) for p in (folder.glob("*.md") if folder.is_dir() else [])
+                if (m := NOTE_NO_RE.match(p.stem)) and m.group(1) == job["date"]]
+        return folder / f"{note_prefix(job)}_{job['date']}_{max(used, default=0) + 1}.md"
+    folder = cfg.sa_path / "Study"
+    used = [int(m.group(2)) for p in (folder.iterdir() if folder.is_dir() else [])
+            if (m := (STUDY_DIR_RE.match(p.name) if p.is_dir() else NOTE_NO_RE.match(p.stem) if p.suffix == ".md" else None))
+            and m.group(1) == job["date"]]
+    tail = f"{job['date']}_{max(used, default=0) + 1}"
+    return folder / f"{study_keyword(job)}_{tail}" / f"{note_prefix(job)}_{tail}.md"
+
+
+def study_output_path(cfg: Config, job: dict) -> Path:
+    """공부 노트(공부 작업의 산출물로 만드는 공부 페이지) 경로: 작업 노트와 같은 폴더의 '공부 노트(키워드)_날짜_n.md'.
+    n은 작업 노트의 번호를 그대로 쓴다."""
+    work = cfg.vault_path / job["note"] if job.get("note") else job_note_path(cfg, job)
+    n = work.stem.rsplit("_", 1)[-1]
+    return work.parent / f"공부 노트({study_keyword(job)})_{job['date']}_{n}.md"
 
 
 def _stage_table(cfg: Config, job: dict) -> list[str]:
@@ -262,7 +299,9 @@ def _art(a: dict) -> str:
     if a["kind"] == "note":
         return f"[[{Path(a['ref']).stem}]]{mark}"
     if a["kind"] == "file":
-        return f"`{Path(a['ref']).name}`{mark}"
+        # Obsidian 노트(.md)면 바로 열 수 있게 링크로, 그 밖의 파일은 이름만
+        p = Path(a["ref"])
+        return (f"[[{p.stem}]]" if p.suffix.lower() == ".md" else f"`{p.name}`") + mark
     return md(a.get("label") or a["ref"]) + mark
 
 
@@ -357,9 +396,6 @@ def write_job_note(cfg: Config, job: dict, stems: dict | None = None) -> Path:
         "",
         "> [!quote] 문장",
         f"> {job['sentence']}",
-        "",
-        "> [!summary] 일지용 한 줄",
-        f"> {log_line(cfg, job)}",
         "",
     ]
     if job.get("withdrawn"):

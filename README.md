@@ -129,7 +129,7 @@ Zotero에 저장하려면 Zotero MCP가, 검색 결과를 보며 더 찾으려�
 
 ## 기록과 주간 일지
 
-볼트의 `14. SourceAnchor/` 아래에 `Evidence/`(근거 노트), `Papers/`(논문 노트), `Manuscripts/`(원고 노트), `Study/`(공부 노트), `Concepts/`(개념 노트), `Weekly/`(주간 노트)가 생깁니다. 원본 기록은 `.sourceanchor/ledger.json`이고, 원문 캐시도 같은 폴더에 있습니다.
+볼트의 `14. SourceAnchor/` 아래에 `Evidence/`(근거 노트), `Papers/`(논문 노트), `Manuscripts/`(원고 노트), `Study/`(공부 작업마다 `키워드_날짜_n/` 폴더: 작업 노트와 그 산출물인 공부 노트), `Concepts/`(개념 노트), `Weekly/`(주간 노트)가 생깁니다. 원본 기록은 `.sourceanchor/ledger.json`이고, 원문 캐시도 같은 폴더에 있습니다.
 
 노트는 서로 이어집니다. 근거 노트는 인용한 논문 노트, 원고 노트, 개념 노트로 링크되고(속성 `cited`·`manuscript`·`concepts`, 태그 `topic/…`), 논문 노트는 그 논문이 근거로 쓰인 모든 문장과 원문 인용문·쪽, Zotero 링크를 모읍니다. 원고 노트는 근거를 찾은 문장을 장·문단·문장 순서로 보여 줍니다. 그래프뷰 색 그룹(노트 종류별)도 처음 한 번 정해 둡니다. 모두 기록에서 다시 만들기 때문에 `sa_relink`로 언제든 새로 만들 수 있고, 메모 구분선 아래에 쓴 내용은 남습니다.
 

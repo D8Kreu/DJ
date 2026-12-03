@@ -268,7 +268,10 @@ def test_paper_manuscript_concept_notes_link_jobs(env):
     # 같은 논문을 쓴 두 작업이 한 논문 노트로 모인다
     assert paper.count("인용함 · ⬜ 원문 미확인 · [[") == 2 and "type: sa-paper" in paper and "zotero://select/library/items/AAAA1111" in paper
     assert "topic/LEO-정밀궤도결정" in paper and "[[무결성 감시]]" in paper
-    ev = next((base / "Evidence").glob("*J02*.md")).read_text(encoding="utf-8")
+    names = sorted(p.name for p in (base / "Evidence").glob("*.md"))
+    assert len(names) == 2 and all(n.startswith("근거 노트_") for n in names)
+    assert names[0].endswith("_1.md") and names[1].endswith("_2.md")
+    ev = (base / "Evidence" / names[1]).read_text(encoding="utf-8")
     assert 'manuscript: "[[JANT 2026]]"' in ev and '- "[[@hauschildPrecise2021]]"' in ev and "[[@hauschildPrecise2021|📄]]" in ev
     ms = (base / "Manuscripts" / "JANT 2026.md").read_text(encoding="utf-8")
     assert ms.index("## I장 첫째 문단") < ms.index("## I장 둘째 문단") and "[[@hauschildPrecise2021]]" in ms
@@ -380,3 +383,31 @@ def test_new_vs_existing_uses_job_start_time_in_local_time():
     later = {"date": local[:10], "created_at": local[:11] + "23:59"}
     assert server._is_new(local, later) is False
     assert server._is_new("", job) is None
+
+
+def test_note_names_by_kind(env):
+    from sourceanchor import store
+    cfg = server.load_config()
+    find = {"mode": "find", "date": "2026-12-03", "sentence": "문장", "id": "J-20261203-01"}
+    learn = {"mode": "learn", "date": "2026-12-03", "sentence": "T-RAIM의 개념", "id": "J-20261203-02",
+             "concepts": ["timing receiver autonomous integrity monitoring", "T-RAIM"]}
+    assert store.job_note_path(cfg, find).name == "근거 노트_2026-12-03_1.md"
+    assert store.job_note_path(cfg, learn).name == "작업 노트(T-RAIM)_2026-12-03_1.md"
+    assert store.job_note_path(cfg, {**learn, "keyword": "RAIM 기초"}).name == "작업 노트(RAIM 기초)_2026-12-03_1.md"
+    p = store.job_note_path(cfg, find)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("x", encoding="utf-8")
+    assert store.job_note_path(cfg, find).name == "근거 노트_2026-12-03_2.md"
+    # 다른 날짜 번호는 따로 센다
+    assert store.job_note_path(cfg, {**find, "date": "2026-12-04"}).name == "근거 노트_2026-12-04_1.md"
+    # 공부 작업: 작업 노트는 '키워드_날짜_n' 폴더 안에, 공부 노트(산출물)는 그 폴더(작업 노트 아래)에
+    w = store.job_note_path(cfg, learn)
+    assert (w.parent.name, w.name) == ("T-RAIM_2026-12-03_1", "작업 노트(T-RAIM)_2026-12-03_1.md")
+    out = store.study_output_path(cfg, learn)
+    assert (out.parent, out.name) == (w.parent, "공부 노트(T-RAIM)_2026-12-03_1.md")
+    w.parent.mkdir(parents=True, exist_ok=True)
+    w.write_text("x", encoding="utf-8")
+    assert store.job_note_path(cfg, learn).name == "작업 노트(T-RAIM)_2026-12-03_2.md"
+    # 기록에 작업 노트 경로가 있으면 그 폴더·번호를 따른다
+    job = {**learn, "note": store.rel(cfg, w)}
+    assert store.study_output_path(cfg, job) == w.parent / "공부 노트(T-RAIM)_2026-12-03_1.md"

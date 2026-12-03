@@ -666,6 +666,7 @@ def sa_learn(
     per_layer: Annotated[int, Field(description="층마다 후보 수", ge=1, le=6)] = 3,
     context: Annotated[str, Field(description="분야 단서(영어 1~3단어). 개념과 함께 검색해 다른 분야 결과를 거른다. 비우면 분야 프로필의 값. 예: 'GNSS integrity'")] = "",
     force_new: Annotated[bool, Field(description="비슷한 문장의 공부 작업이 있어도 새로 만든다")] = False,
+    keyword: Annotated[str, Field(description="작업 노트·공부 노트 제목 '작업 노트(키워드)_날짜_n'·'공부 노트(키워드)_날짜_n'에 넣을 짧은 키워드. 예: 'T-RAIM'. 비우면 가장 짧은 개념")] = "",
 ) -> str:
     """이해가 안 되는 문장의 개념마다 네 층으로 읽을거리를 찾는다:
     ① 읽는 논문이 그 개념에 인용한 문헌 ② 입문(리뷰·튜토리얼) ③ 원전 후보(많이 인용됐거나 일찍 나온 문헌) ④ 최신 연구(원전 후보를 인용한 최근 논문).
@@ -679,6 +680,8 @@ def sa_learn(
         return f"⚠️ 비슷한 문장의 공부 작업이 이미 있습니다: **{dup['id']}** “{dup['sentence'][:60]}”. 그 작업을 이어 쓰거나, 다른 문장이면 force_new=true로 다시 부르세요."
     key = cfg.openalex_api_key
     job = _new_job(led, "learn", sentence, concepts=[c.strip() for c in concepts])
+    if keyword.strip():
+        job["keyword"] = keyword.strip()
     job["queries"] = list(job["concepts"])
     notes = []
     refs: list[dict] = []
@@ -823,7 +826,7 @@ def sa_path(
 def sa_finish(
     job_id: Annotated[str, Field(description="작업 ID")],
     output: Annotated[str, Field(description="산출물. 집필: 원고에 실제로 넣은 문장(인용 번호 포함). 공부: 사용자가 이해한 내용 한두 문장.", min_length=5)],
-    file: Annotated[str, Field(description="원고 파일이나 공부 노트의 경로(선택). 있으면 존재를 확인한다")] = "",
+    file: Annotated[str, Field(description="원고 파일이나 공부 노트의 경로(선택). 있으면 존재를 확인한다. 공부 노트(작업 노트와 따로 만든 공부 페이지)는 작업 노트와 같은 폴더(Study/'키워드_날짜_n'/)에 '공부 노트(키워드)_날짜_n.md'로 저장한다")] = "",
     close_incomplete: Annotated[bool, Field(description="단계가 빠져도 닫는다. 닫으면 1회로 인정되지 않는다")] = False,
 ) -> str:
     """산출 단계를 기록하고 작업을 마친다. 네 단계(검색 · Zotero 수집 · Obsidian 정리 · 산출)에 확인된 산출물이 모두 있으면 1회로 인정하고 일지용 한 줄을 돌려준다."""
@@ -833,7 +836,7 @@ def sa_finish(
     if file.strip():
         p = Path(file.strip())
         arts.append({"kind": "file", "ref": str(p), "label": p.name, "ok": p.is_file()})
-    store.set_stage(job, "output", "원고 반영" if job["mode"] == "find" else "공부 정리", arts, replace=True)
+    store.set_stage(job, "output", "원고 반영" if job["mode"] == "find" else ("공부 노트" if file.strip() else "이해한 내용"), arts, replace=True)
     job["result"] = output.strip()
     job.pop("withdrawn", None)
     miss = store.missing_stages(cfg, job)
