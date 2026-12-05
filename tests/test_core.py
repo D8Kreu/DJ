@@ -108,6 +108,8 @@ class FakeZotero:
     def to_paper(self, item):
         return sources.Zotero.to_paper(sources.Zotero(), item)
 
+    citekey_of = staticmethod(sources.Zotero.citekey_of)
+
     def pdf_paths(self, key, citekey=""):
         return []
 
@@ -411,3 +413,62 @@ def test_note_names_by_kind(env):
     # 기록에 작업 노트 경로가 있으면 그 폴더·번호를 따른다
     job = {**learn, "note": store.rel(cfg, w)}
     assert store.study_output_path(cfg, job) == w.parent / "공부 노트(T-RAIM)_2026-12-03_1.md"
+
+
+def test_study_marks_highlight_and_outside_paper(env, monkeypatch):
+    other = {"doi": "10.9999/other", "title": "A different survey of satellite orbit determination methods", "authors": ["Kim"], "year": 2020,
+             "venue": "X", "abstract": "", "citations": 5, "type": "article", "pdf_urls": [], "openalex_id": "W2", "snippets": []}
+    monkeypatch.setattr(sources, "oa_search", lambda *a, **k: [dict(other)])
+    out = server.sa_learn(sentence="방송궤도력으로 LEO 실시간 궤도결정이 가능한 이유를 모르겠다.", concepts=["broadcast ephemerides"], keyword="BRDC")
+    jid = out.split("## ")[1].split(" ·")[0]
+    # 후보 목록에 없는 Zotero 문헌도 citekey로 단계가 된다(X1)
+    assert "Zotero에도 없습니다" in server.sa_path(jid, [server.Step(id="noSuchKey")])
+    r = server.sa_path(jid, [server.Step(id="C1-I1"), server.Step(id="hauschildPrecise2021", read="p. 420")], ["hauschildPrecise2021"])
+    assert "X1 · **Precise real-time navigation" in r
+    # 질문으로 원문 구절 찾기
+    r = server.sa_study_passages(jid, "hauschildPrecise2021", "방송궤도력만으로 실시간 궤도결정을 하는가", ["broadcast ephemerides", "real-time"])
+    assert "Q1" in r and "p. 420 (PDF 2쪽)" in r and "X1" in r
+    M = server.Mark
+    r = server.sa_mark(jid, [M(paper="X1", question="Q1", role="method", quote="we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information"),
+                             M(paper="X1", question="Q1", role="result", quote="this sentence is not in the paper at all, really")])
+    assert "M1 · Q1 방법" in r and "거부" in r
+    base = env / "14. SourceAnchor"
+    note = next((base / "Study").rglob("작업 노트(BRDC)_*.md"))
+    text = note.read_text(encoding="utf-8")
+    assert "## 핵심 구절" in text and "### Q1 · 방송궤도력만으로" in text and "^check-m1" in text and "key_passages: 1" in text
+    assert "### 추가로 찾은 문헌" in text
+    # 체크박스 왕복
+    note.write_text(text.replace("- [ ] 원문에서 이 문장을 직접 확인함", "- [x] 원문에서 이 문장을 직접 확인함"), encoding="utf-8")
+    server.sa_relink()
+    cfg = server.load_config()
+    assert server.Ledger(cfg).jobs[jid]["marks"]["M1"]["checked"] is True
+    # 하이라이트: 첨부가 없으면 안내, 있으면 초록색으로 위치를 주고 키를 기록한다
+    assert "Zotero PDF 첨부를 찾지 못했습니다" in server.sa_highlight(jid)
+    led = server.Ledger(cfg)
+    led.jobs[jid]["marks"]["M1"]["src"]["attachment"] = "ATT12345"
+    led.save()
+    plan = server.sa_highlight(jid)
+    assert "attachment_key='ATT12345', page=2" in plan and "color='#5fb236'" in plan and "M1 Q1 방법" in plan
+    server.sa_highlight(jid, [server.Highlight(paper="M1", annotation_key="ANN77777", page=2)])
+    text = note.read_text(encoding="utf-8")
+    assert "annotation=ANN77777" in text and "- [x]" in text
+    # 같은 인용문을 다시 기록해도 확인·하이라이트는 유지, 지우기도 된다
+    server.sa_mark(jid, [M(paper="X1", question="Q1", role="method", quote="we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information", note="핵심")])
+    m1 = server.Ledger(cfg).jobs[jid]["marks"]["M1"]
+    assert m1["checked"] is True and m1["highlights"][0]["key"] == "ANN77777" and m1["note"] == "핵심"
+    r = server.sa_finish(jid, "방송궤도력만으로도 실시간 궤도결정을 한다는 것을 이해했다.")
+    assert "1회 인정" in r and "핵심 구절 1개(Zotero 하이라이트 1개)" in r
+    assert "M1 지움" in server.sa_mark(jid, remove=["M1"])
+
+
+def test_study_mark_limit_per_question_and_paper(env):
+    out = server.sa_learn(sentence="LEO 정밀궤도결정 개념을 정리하고 싶다.", concepts=["precise orbit determination"])
+    jid = out.split("## ")[1].split(" ·")[0]
+    server.sa_study_passages(jid, "C1-I1", "무엇을 다루는가", ["orbit"])
+    q = ["Precise orbit determination of low Earth orbit (LEO) satellites is a key requirement", "the sole source of GNSS orbit and clock information of precise real-time orbit determination",
+         "The signal-in-space range error of Galileo is at the 10 to 20 cm level", "Results show a one-decimeter accuracy",
+         "we revisit the use of broadcast ephemerides as the sole source"]
+    r = server.sa_mark(jid, [server.Mark(paper="C1-I1", question="Q1", role="result", quote=x) for x in q])
+    assert "📊 M4 ·" in r and "📊 M5 ·" not in r and "4개까지" in r
+    assert "오류" in server.sa_mark(jid)
+    assert "공부 작업에는 판정을" in server.sa_judge(jid, [server.Judgment(paper="C1-I1", verdict="related")])

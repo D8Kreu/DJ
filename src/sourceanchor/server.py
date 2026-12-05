@@ -31,6 +31,9 @@ INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하�
 
 집필(근거 찾기) 1회: sa_find → (후보 구절을 읽고) sa_judge → (뒷받침 문헌을 Zotero MCP로 저장) sa_note → (원고에 넣은 문장) sa_finish.
 공부 1회: sa_learn → (후보를 보고 순서를 정해) Zotero 저장 → sa_path → (이해한 내용 한두 문장) sa_finish.
+공부 핵심 구절: 사용자가 알고 싶은 것을 공부 질문으로 나눠, 저장한 논문마다 sa_study_passages(질문으로 원문 구절 찾기) → sa_mark(글자 그대로의
+핵심 구절 기록, 역할: 정의·식·그림·방법·결과·한계) → sa_highlight(Zotero PDF에 초록색 하이라이트, 그림은 영역 표시)를 부른다.
+후보 목록 밖에서 찾아 Zotero에 저장한 논문도 citekey(또는 DOI)로 sa_path 단계·sa_study_passages·sa_mark에 바로 쓸 수 있다.
 원고에서 인용이 필요한 문장 고르기: sa_scan. 고른 문장마다 집필 1회를 따로 돌린다.
 국내 문헌: KISTI ScienceON MCP 같은 다른 검색 MCP로 찾은 논문은 sa_add(job_id, papers, source)로 같은 작업에 들여와 판정한다. 그 MCP가 준 값만 넘긴다.
 연결: sa_note에 이 문장이 다루는 개념 1~3개(concepts)를 넘기면 근거 노트가 논문 노트(Papers/)·원고 노트(Manuscripts/)·개념 노트(Concepts/)로 이어진다.
@@ -117,10 +120,16 @@ def _prefer_zotero_pdf(zot: Zotero, c: dict, j: dict, src: dict) -> None:
     src["zotero_tried"] = store.now()
 
 
+def _quote_items(job: dict) -> list[tuple[str, dict, dict]]:
+    """(ID, 후보, 인용문 기록). 근거 찾기는 판정(P1…), 공부는 핵심 구절(M1…)."""
+    if job["mode"] == "learn":
+        return [(mid, job["candidates"].get(m["paper"]), m) for mid, m in (job.get("marks") or {}).items()]
+    return [(pid, job["candidates"].get(pid), j) for pid, j in (job.get("judgments") or {}).items()]
+
+
 def _locate_job(cfg: Config, zot: Zotero | None, job: dict, retry_zotero: bool = False) -> int:
     n = 0
-    for pid, j in (job.get("judgments") or {}).items():
-        c = job["candidates"].get(pid)
+    for _, c, j in _quote_items(job):
         if retry_zotero and j.get("src"):
             j["src"].pop("zotero_tried", None)
         if c and _locate(cfg, zot, c, j):
@@ -772,8 +781,31 @@ def sa_learn(
     return "\n".join(out)
 
 
+def _learn_paper(job: dict, zot: Zotero, ref: str) -> tuple[str, str]:
+    """공부 작업의 후보 ID를 돌려준다. ref가 후보 ID면 그대로, citekey·DOI·Zotero 키면 Zotero에서 찾아
+    같은 논문 후보가 있으면 그 ID, 없으면 '추가로 찾은 문헌'(X1, X2, …)으로 등록한다. (ID, 오류 문구)."""
+    r = ref.strip()
+    if r.upper() in job["candidates"]:
+        return r.upper(), ""
+    try:
+        it = zot.find(r)
+    except SourceError as e:
+        return "", f"{r}: {e}"
+    if not it:
+        return "", f"{r}: 후보 ID도 아니고 Zotero에도 없습니다. 있는 후보: {', '.join(job['candidates'])}"
+    p = zot.to_paper(it)
+    for pid, c in job["candidates"].items():
+        if (p["doi"] and c.get("doi") == p["doi"]) or (norm_title(c.get("title", "")) == norm_title(p["title"]) and len(norm_title(p["title"])) > 15):
+            c["zotero_key"], c["citekey"] = it["key"], p["citekey"]
+            return pid, ""
+    n = 1 + max([int(k[1:]) for k in job["candidates"] if k.startswith("X") and k[1:].isdigit()], default=0)
+    pid = f"X{n}"
+    job["candidates"][pid] = {**search.strip_for_ledger(p), "layer": "added", "concept": ""}
+    return pid, ""
+
+
 class Step(BaseModel):
-    id: str = Field(description="sa_learn이 준 후보 ID. 예: 'C1-I1'")
+    id: str = Field(description="sa_learn이 준 후보 ID(예: 'C1-I1'), 또는 후보 목록 밖에서 찾아 Zotero에 저장한 문헌의 citekey·DOI")
     read: str = Field(default="", description="읽을 부분. 예: '2절 정의', 'pp. 3-5'")
     why: str = Field(default="", description="이 순서에 둔 이유 한 줄")
 
@@ -790,10 +822,13 @@ def sa_path(
     job = led.get(job_id)
     if job["mode"] != "learn":
         return "오류: 근거 찾기 작업은 sa_note로 정리합니다."
-    bad = [s.id for s in steps if s.id.strip().upper() not in job["candidates"]]
+    ids, bad = [], []
+    for s in steps:
+        pid, err = _learn_paper(job, zot, s.id)
+        (bad.append(err) if err else ids.append(pid))
     if bad:
-        return f"오류: 없는 후보 ID: {', '.join(bad)}. 있는 ID: {', '.join(job['candidates'])}"
-    job["path"] = [{"id": s.id.strip().upper(), "read": s.read.strip(), "why": s.why.strip()} for s in steps]
+        return "오류: 단계로 쓸 수 없는 문헌:\n" + "\n".join(f"- {b}" for b in bad)
+    job["path"] = [{"id": pid, "read": s.read.strip(), "why": s.why.strip()} for pid, s in zip(ids, steps)]
     lines = [f"## {job['id']} · 읽기 순서 {len(steps)}편"]
     if citekeys:
         arts, msgs = _zotero_artifacts(zot, job, citekeys)
@@ -814,7 +849,164 @@ def sa_path(
     lines.append(f"작업 노트: [[{path.stem}]] · 개념 노트: " + (", ".join(f"[[{p.stem}]]" for p in concept_paths) or "-"))
     if not citekeys:
         lines.append("⚠️ Zotero 수집을 기록하지 않았습니다. 저장한 문헌이 있으면 citekeys와 함께 다시 부르세요.")
+    lines.append(f"(권장) 사용자가 알고 싶은 것을 공부 질문으로 나눠 sa_study_passages(job_id='{job['id']}', paper='…', question='…', queries=[…])로 "
+                 "원문에서 답이 되는 구절을 찾고, sa_mark로 기록한 뒤 sa_highlight로 Zotero PDF에 하이라이트하세요.")
     lines.append(f"다음: 읽고 이해한 내용을 사용자의 말로 한두 문장 정리해 sa_finish(job_id='{job['id']}', output='…')로 기록하세요.")
+    return "\n".join(lines)
+
+
+MARKS_PER_QUESTION_PAPER = 4
+
+
+def _question_id(job: dict, question: str) -> tuple[str, str]:
+    """공부 질문 ID. 'Q2'처럼 이미 있는 ID나 같은 질문 문장이면 그 ID, 새 문장이면 새 ID를 만든다. (ID, 오류)."""
+    qs = job.setdefault("questions", {})
+    q = " ".join(question.split())
+    if not q:
+        return "", "공부 질문(question)이 필요합니다."
+    if q.upper() in qs:
+        return q.upper(), ""
+    for qid, text in qs.items():
+        if text == q:
+            return qid, ""
+    if len(q) < 4:
+        return "", f"없는 질문 ID: {q}. 있는 질문: {', '.join(qs) or '없음'}"
+    qid = f"Q{len(qs) + 1}"
+    qs[qid] = q
+    return qid, ""
+
+
+def _study_text(cfg: Config, zot: Zotero, c: dict) -> dict:
+    """공부 후보의 원문을 확보한다(Zotero PDF → 공개 PDF → 초록). 이미 확보했으면 캐시를 쓴다."""
+    t = fulltext.acquire(c, cfg.data_path, zot, cfg.unpaywall_email, int(cfg.max_pdf_mb))
+    c["key"] = fulltext.paper_key(c)
+    c["level"], c["origin"] = t["level"], t["origin"]
+    return t
+
+
+@mcp.tool(name="sa_study_passages", annotations=RW)
+@guarded
+def sa_study_passages(
+    job_id: Annotated[str, Field(description="공부 작업 ID")],
+    paper: Annotated[str, Field(description="후보 ID(예: 'C3-O3', 'X1') 또는 Zotero에 저장한 문헌의 citekey·DOI")],
+    question: Annotated[str, Field(description="공부 질문 한 문장(사용자 말 그대로, 한국어 가능) 또는 이미 있는 질문 ID('Q1'). 예: '스푸핑을 당하면 측정 도플러에 무엇이 더해지는가'")],
+    queries: Annotated[list[str], Field(description="원문에서 찾을 영어 낱말·구절 2~6개. 예: ['Doppler bias', 'clock drift', 'spoofing']")] = [],
+    k: Annotated[int, Field(ge=1, le=10)] = 6,
+) -> str:
+    """공부 질문에 답이 되는 구절을 저장한 논문의 원문(Zotero PDF 우선)에서 쪽 번호와 함께 찾는다.
+    Claude는 구절만 보고 질문에 답이 되는 문장을 골라 sa_mark로 글자 그대로 기록한다. 이 도구는 질문을 작업에 등록한다."""
+    cfg, led, zot = ctx()
+    job = led.get(job_id)
+    if job["mode"] != "learn":
+        return "오류: 공부 작업에만 씁니다. 근거 찾기 작업은 sa_passages를 쓰세요."
+    pid, err = _learn_paper(job, zot, paper)
+    if err:
+        return f"오류: {err}"
+    qid, err = _question_id(job, question)
+    if err:
+        return f"오류: {err}"
+    c = job["candidates"][pid]
+    t = _study_text(cfg, zot, c)
+    store.write_job_note(cfg, job)
+    _save(cfg, led)
+    head = [f"## {job['id']} · {qid} “{job['questions'][qid]}”", f"{pid} · {store.paper_line(c)}",
+            f"근거 수준: {LEVEL_KO.get(t['level'], '')} ({t['origin'] or '-'})"]
+    if not t["pages"]:
+        return "\n".join(head + ["확보한 원문이 없습니다. Zotero에 PDF를 붙인 뒤 다시 부르세요."])
+    prof = load_profile(cfg.field)
+    words = expand_query(tokens(" ".join(queries) + " " + job["questions"][qid]), prof["synonyms"])
+    ps = rank_passages(t["pages"], words, k)
+    lines = head[:]
+    if t["level"] != "fulltext":
+        lines.append("⚠️ 전문이 아니라 초록·발췌만 있습니다. 식·그림·세부 수치는 찾을 수 없습니다.")
+    for x in ps:
+        lines.append(f"\n> [{page_ref(x.get('page'), x.get('label'))}] {x['text'][:900]}")
+    if not ps:
+        lines.append("검색어와 맞는 구절이 없습니다. 다른 낱말(queries)로 다시 부르세요.")
+    lines += ["", "---",
+              f"다음: 질문에 답이 되는 문장만 골라 sa_mark(job_id='{job['id']}', marks=[{{paper:'{pid}', question:'{qid}', role:'definition|equation|figure|method|result|limitation', quote:'…'}}])로 기록하세요.",
+              f"인용문은 구절에서 글자 그대로 옮깁니다(한 질문·한 논문에 {MARKS_PER_QUESTION_PAPER}개까지). 식은 PDF 글자층이 깨지기 쉬우니 식을 설명하는 앞뒤 문장을, 그림은 캡션 문장을 고릅니다."]
+    return "\n".join(lines)
+
+
+class Mark(BaseModel):
+    paper: str = Field(description="후보 ID(예: 'C3-O3', 'X1') 또는 Zotero 문헌의 citekey·DOI")
+    question: str = Field(description="공부 질문 ID(예: 'Q1') 또는 새 질문 문장")
+    role: Literal["definition", "equation", "figure", "method", "result", "limitation"] = Field(
+        description="이 구절이 질문에서 하는 역할: definition 정의 · equation 식(식을 설명하는 문장) · figure 그림(캡션) · method 방법 · result 결과 · limitation 한계")
+    quote: str = Field(description="원문 구절에서 글자 그대로 옮긴 문장. 중간을 줄이려면 …")
+    note: str = Field(default="", description="이 구절을 고른 이유나 읽는 법 한 줄(선택). 예: '식 (6)의 세 성분을 말로 풀어 쓴 문장'")
+
+
+@mcp.tool(name="sa_mark", annotations=RW)
+@guarded
+def sa_mark(
+    job_id: Annotated[str, Field(description="공부 작업 ID")],
+    marks: Annotated[list[Mark], Field(description="기록할 핵심 구절")] = [],
+    remove: Annotated[list[str], Field(description="지울 핵심 구절 ID. 예: ['M3']")] = [],
+) -> str:
+    """공부 질문에 답이 되는 핵심 구절을 기록한다. 인용문이 원문에 글자 그대로 있는지 확인하고, 없으면 거부한다.
+    기록한 구절은 작업 노트의 '핵심 구절' 절에 질문별로 원문 스크랩·원문 여는 링크·확인 체크박스와 함께 들어간다."""
+    cfg, led, zot = ctx()
+    job = led.get(job_id)
+    if job["mode"] != "learn":
+        return "오류: 공부 작업에만 씁니다. 근거 찾기 작업은 sa_judge를 쓰세요."
+    if not marks and not remove:
+        return "오류: marks나 remove 중 하나는 있어야 합니다."
+    store_marks = job.setdefault("marks", {})
+    ok, bad = [], []
+    for mid in remove:
+        if store_marks.pop(mid.strip().upper(), None) is not None:
+            ok.append(f"- 🗑️ {mid.strip().upper()} 지움 (Zotero 하이라이트는 Zotero에서 직접 지우세요)")
+        else:
+            bad.append(f"- ❌ {mid}: 없는 구절 ID입니다.")
+    for m in marks:
+        pid, err = _learn_paper(job, zot, m.paper)
+        if err:
+            bad.append(f"- ❌ {err}")
+            continue
+        qid, err = _question_id(job, m.question)
+        if err:
+            bad.append(f"- ❌ {pid}: {err}")
+            continue
+        c = job["candidates"][pid]
+        quote = m.quote.strip().strip('"“”')
+        t = fulltext.load(cfg.data_path, c.get("key", "")) if c.get("key") else None
+        if not t or not t.get("pages"):
+            t = _study_text(cfg, zot, c)
+        res = find_quote(quote, t.get("pages") or [])
+        if not res["found"]:
+            bad.append(f"- ❌ {pid} {qid}: {res['reason']} 인용문: “{quote[:80]}…”")
+            continue
+        same = next((x for x, v in store_marks.items() if v["paper"] == pid and v["quote"] == quote), "")
+        count = sum(1 for x, v in store_marks.items() if v["paper"] == pid and v.get("question") == qid and x != same)
+        if count >= MARKS_PER_QUESTION_PAPER:
+            bad.append(f"- ❌ {pid} {qid}: 한 질문·한 논문에 {MARKS_PER_QUESTION_PAPER}개까지입니다. 덜 중요한 구절을 remove로 지운 뒤 다시 기록하세요.")
+            continue
+        mid = same or f"M{1 + max([int(x[1:]) for x in store_marks if x[1:].isdigit()], default=0)}"
+        old = store_marks.get(mid) or {}
+        rec = {"paper": pid, "question": qid, "role": m.role, "quote": quote, "note": m.note.strip(), "level": t["level"],
+               "where": page_ref(res.get("page"), res.get("label")), "at": store.now()}
+        for key in ("checked", "checked_at", "highlights"):
+            if old.get(key):
+                rec[key] = old[key]
+        store_marks[mid] = rec
+        _locate(cfg, zot, c, rec, force=True)
+        icon, ko = store.ROLES[m.role]
+        ok.append(f"- {icon} {mid} · {qid} {ko} · {pid} {store.cite_short(c)} · {rec['where']}" + (" · ⚠️ 초록에서 찾은 문장" if t["level"] == "abstract" else ""))
+    path = store.write_job_note(cfg, job)
+    _save(cfg, led)
+    lines = [f"## {job['id']} · 핵심 구절 기록", *ok]
+    if bad:
+        lines += ["", "거부·실패:", *bad]
+    qs = job.get("questions") or {}
+    lines.append("")
+    for qid, text in qs.items():
+        n = sum(1 for v in store_marks.values() if v.get("question") == qid)
+        lines.append(f"- {qid} “{text}” — 구절 {n}개" + ("" if n else " ⚠️ 아직 없음"))
+    lines.append(f"작업 노트: [[{path.stem}]]의 '핵심 구절' 절에 질문별로 들어갔습니다. 사용자가 원문과 대조해 체크합니다.")
+    if store_marks:
+        lines.append(f"다음: sa_highlight(job_id='{job['id']}')로 Zotero PDF에 하이라이트할 위치를 받으세요.")
     return "\n".join(lines)
 
 
@@ -879,8 +1071,11 @@ def sa_withdraw(
     return f"**{job['id']}** 산출 취소 · 1회에서 뺐습니다 ({reason.strip()}).\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]"
 
 
+STUDY_COLOR = "#5fb236"  # 공부 핵심 구절은 초록색(근거 찾기 인용문은 Zotero 기본 노란색)
+
+
 class Highlight(BaseModel):
-    paper: str = Field(description="후보 ID. 예: 'P1'")
+    paper: str = Field(description="근거 찾기: 후보 ID(예: 'P1'). 공부: 핵심 구절 ID(예: 'M1')")
     annotation_key: str = Field(description="Zotero MCP의 zotero_create_annotation이 돌려준 하이라이트(주석) 키")
     page: int | None = Field(default=None, description="하이라이트한 PDF 쪽(1부터)")
 
@@ -888,52 +1083,66 @@ class Highlight(BaseModel):
 @mcp.tool(name="sa_highlight", annotations=RW)
 @guarded
 def sa_highlight(
-    job_id: Annotated[str, Field(description="근거 찾기 작업 ID")],
+    job_id: Annotated[str, Field(description="근거 찾기 작업 ID 또는 공부 작업 ID")],
     highlights: Annotated[list[Highlight], Field(description="만든 하이라이트. 비우면 하이라이트할 위치 목록만 돌려준다")] = [],
-    all_quotes: Annotated[bool, Field(description="참이면 인용한 문헌뿐 아니라 인용문이 있는 모든 판정을 대상으로 한다")] = False,
+    all_quotes: Annotated[bool, Field(description="근거 찾기: 참이면 인용한 문헌뿐 아니라 인용문이 있는 모든 판정을 대상으로 한다(공부 작업은 늘 모든 핵심 구절)")] = False,
 ) -> str:
-    """Zotero PDF에 인용문을 하이라이트하는 일을 돕는다. 두 번 부른다.
+    """Zotero PDF에 인용문(근거 찾기)이나 핵심 구절(공부)을 하이라이트하는 일을 돕는다. 두 번 부른다.
 
-    1) highlights 없이: 인용한 문헌마다 Zotero 첨부 키 · 쪽 · 원문 그대로의 문장을 돌려준다.
-       Claude는 그 값으로 Zotero MCP의 zotero_create_annotation(attachment_key, page, text, comment)을 부른다.
-    2) highlights와 함께: 만든 하이라이트 키를 기록하고, 근거 노트의 '원문 열기' 링크가 그 하이라이트로 바로 열리게 한다.
+    1) highlights 없이: 대상마다 Zotero 첨부 키 · 쪽 · 원문 그대로의 문장을 돌려준다.
+       Claude는 그 값으로 Zotero MCP의 zotero_create_annotation(attachment_key, page, text, comment, color)을 부른다.
+       공부 작업의 그림(figure) 구절은 캡션을 하이라이트하고, 그림 자체는 zotero_get_page_layout으로 영역을 찾아 rect로 표시할 수 있다.
+    2) highlights와 함께: 만든 하이라이트 키를 기록하고, 노트의 '원문 열기' 링크가 그 하이라이트로 바로 열리게 한다.
     """
     cfg, led, zot = ctx()
     job = led.get(job_id)
-    if job["mode"] != "find":
-        return "오류: 근거 찾기 작업에만 쓴다."
+    study = job["mode"] == "learn"
     _locate_job(cfg, zot, job, retry_zotero=not highlights)
     if highlights:
         done = []
         for h in highlights:
             pid = h.paper.strip().upper()
-            j = job["judgments"].get(pid)
+            j = (job.get("marks") or {}).get(pid) if study else job["judgments"].get(pid)
             if not j:
-                done.append(f"- ❌ {pid}: 판정이 없습니다.")
+                done.append(f"- ❌ {pid}: {'핵심 구절' if study else '판정'}이 없습니다.")
                 continue
             hs = [x for x in (j.get("highlights") or []) if x.get("key") != h.annotation_key.strip()]
             j["highlights"] = hs + [{"key": h.annotation_key.strip(), "page": h.page, "at": store.now()}]
             done.append(f"- ✅ {pid}: 하이라이트 {h.annotation_key.strip()} 기록")
         path = store.write_job_note(cfg, job)
         _save(cfg, led)
-        return "\n".join([f"## {job['id']} · 하이라이트 기록", *done, f"근거 노트 [[{path.stem}]]의 '원문 열기'가 이제 하이라이트로 바로 열립니다."])
-    keys = set(store.cited_keys(job))
-    targets = [(pid, j) for pid, j in job["judgments"].items() if j.get("quote") and (all_quotes or store.paper_key(job["candidates"][pid]) in keys)]
-    if not targets:
-        return "하이라이트할 인용문이 없습니다. 인용한 문헌(sa_note의 citekeys)에 인용문이 있는 판정이 있어야 합니다. 모든 판정을 보려면 all_quotes=true."
+        return "\n".join([f"## {job['id']} · 하이라이트 기록", *done, f"{'작업' if study else '근거'} 노트 [[{path.stem}]]의 '원문 열기'가 이제 하이라이트로 바로 열립니다."])
+    if study:
+        targets = [(mid, c, m) for mid, c, m in _quote_items(job) if c and m.get("quote")]
+        if not targets:
+            return "하이라이트할 핵심 구절이 없습니다. sa_study_passages로 구절을 찾고 sa_mark로 먼저 기록하세요."
+    else:
+        keys = set(store.cited_keys(job))
+        targets = [(pid, c, j) for pid, c, j in _quote_items(job) if c and j.get("quote") and (all_quotes or store.paper_key(c) in keys)]
+        if not targets:
+            return "하이라이트할 인용문이 없습니다. 인용한 문헌(sa_note의 citekeys)에 인용문이 있는 판정이 있어야 합니다. 모든 판정을 보려면 all_quotes=true."
     lines = [f"## {job['id']} · Zotero 하이라이트할 위치", f"문장: “{job['sentence']}”", ""]
-    todo = 0
-    for pid, j in targets:
-        c = job["candidates"][pid]
+    todo, figures = 0, []
+    for pid, c, j in targets:
         src = j.get("src") or {}
         segs = (j.get("loc") or {}).get("segments") or []
-        head = f"### {pid} · {store.cite_short(c)}"
+        if study:
+            role = store.ROLES.get(j.get("role", ""), ("", j.get("role", "")))[1]
+            q = (job.get("questions") or {}).get(j.get("question", ""), "")
+            head = f"### {pid} · {j.get('question', '')} {role} · {j['paper']} {store.cite_short(c)}"
+            comment, color = f"SourceAnchor {job['id']} {pid} {j.get('question', '')} {role}: {q[:40]}", f", color='{STUDY_COLOR}'"
+        else:
+            head = f"### {pid} · {store.cite_short(c)}"
+            comment, color = f"SourceAnchor {job['id']} {pid}: {job['sentence'][:50]}", ""
         if src.get("attachment") and segs and all(s.get("page") for s in segs):
             lines.append(head)
             for s in segs:
                 todo += 1
                 lines.append(f"- zotero_create_annotation(attachment_key='{src['attachment']}', page={s['page']}, text=“{s['text']}”, "
-                             f"comment='SourceAnchor {job['id']} {pid}: {job['sentence'][:50]}')")
+                             f"comment='{comment}'{color})")
+            if study and j.get("role") == "figure":
+                figures.append(f"- {pid}: zotero_get_page_layout(attachment_key='{src['attachment']}', page={segs[0]['page']})로 그림 영역을 찾아 "
+                               f"zotero_create_annotation(attachment_key='{src['attachment']}', page={segs[0]['page']}, rect=[…], comment='{comment}'{color})")
         elif src.get("ocr_pdf") and c.get("zotero_key"):
             lines += [head, f"- 스캔 PDF를 OCR한 사본이 있습니다. 먼저 zotero_attach_file(item_key='{c['zotero_key']}', file_path='{src['ocr_pdf']}')로 붙인 뒤 sa_highlight를 다시 부르세요."]
         elif src.get("pdf_url") and c.get("zotero_key"):
@@ -942,8 +1151,10 @@ def sa_highlight(
             lines += [head, f"- {LEVEL_KO.get(j['level'])}에서 찾은 인용문이라 PDF 하이라이트를 할 수 없습니다. 근거 노트의 스크랩과 DOI 원문으로 확인하세요."]
         else:
             lines += [head, "- Zotero PDF 첨부를 찾지 못했습니다. Zotero에 PDF를 붙인 뒤 다시 부르세요."]
+    if figures:
+        lines += ["", "(선택) 그림 자체를 영역으로 표시:", *figures]
     if todo:
-        lines += ["", f"하이라이트 {todo}개를 만든 뒤, 돌려받은 키로 sa_highlight(job_id='{job['id']}', highlights=[{{paper:'P1', annotation_key:'…', page:…}}, …])를 부르세요.",
+        lines += ["", f"하이라이트 {todo}개를 만든 뒤, 돌려받은 키로 sa_highlight(job_id='{job['id']}', highlights=[{{paper:'{'M1' if study else 'P1'}', annotation_key:'…', page:…}}, …])를 부르세요.",
                   "text는 PDF 글자층에서 찾으므로 위 문장을 그대로 넘깁니다. 찾지 못하면 그 하이라이트는 건너뛰고 사용자에게 알립니다."]
     _save(cfg, led)
     return "\n".join(lines)
@@ -960,7 +1171,7 @@ def sa_relink(
     단계나 횟수는 바꾸지 않는다. job_id와 concepts를 주면 그 작업의 개념을 바꾼 뒤 다시 만든다."""
     cfg, led, zot = ctx()
     msg = []
-    located = sum(_locate_job(cfg, zot, j) for j in led.jobs.values() if j["mode"] == "find")
+    located = sum(_locate_job(cfg, zot, j) for j in led.jobs.values())
     if located:
         msg.append(f"원문 스크랩을 새로 만든 인용문: {located}개")
     flags = sum(_refresh_new_flags(zot, j) for j in led.jobs.values())

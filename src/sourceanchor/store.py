@@ -23,7 +23,11 @@ VERDICTS = {
     "cannot_assess": ("❔", "판단 불가"),
 }
 NEEDS_QUOTE = ("supports", "partial", "contradicts")
-LAYER_KO = {"reading": "읽는 논문의 참고문헌", "intro": "입문(리뷰·튜토리얼)", "origin": "원전 후보(많이 인용됐거나 일찍 나온 문헌)", "recent": "최신 연구"}
+LAYER_KO = {"reading": "읽는 논문의 참고문헌", "intro": "입문(리뷰·튜토리얼)", "origin": "원전 후보(많이 인용됐거나 일찍 나온 문헌)", "recent": "최신 연구",
+            "added": "추가로 찾은 문헌"}
+# 공부 모드의 핵심 구절: 판정 대신 그 구절이 공부 질문에서 하는 역할
+ROLES = {"definition": ("📘", "정의"), "equation": ("🧮", "식"), "figure": ("📈", "그림"), "method": ("🛠️", "방법"),
+         "result": ("📊", "결과"), "limitation": ("⚠️", "한계")}
 
 
 def now() -> str:
@@ -211,7 +215,10 @@ def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
             bits = [f"뒷받침 {c.get('supports', 0)}"] + [f"{ko} {c[v]}" for v, ko in (("partial", "일부"), ("contradicts", "반박")) if c.get(v)]
             return f"{label}: 근거 노트 {first}(판정 {len(job.get('judgments', {}))}편: {'·'.join(bits)})"
         extra = f" 외 개념 노트 {len(notes) - 1}개" if len(notes) > 1 else ""
-        return f"{label}: 읽기 순서 {len(job.get('path', []))}편 · 작업 노트 {first}{extra}"
+        marks = job.get("marks") or {}
+        hl = sum(1 for m in marks.values() if m.get("highlights"))
+        mk = (f" · 핵심 구절 {len(marks)}개" + (f"(Zotero 하이라이트 {hl}개)" if hl else "")) if marks else ""
+        return f"{label}: 읽기 순서 {len(job.get('path', []))}편{mk} · 작업 노트 {first}{extra}"
     if sid == "output":
         # 일지에는 원고에 넣은 문장을 줄이지 않고 그대로 적는다
         text = " ".join((job.get("result") or next((a["ref"] for a in st["artifacts"] if a["kind"] == "text"), "")).split())
@@ -328,7 +335,7 @@ def read_checks(cfg: Config, job: dict) -> int:
     text = path.read_text(encoding="utf-8").split(USER_MARK, 1)[0]
     changed = 0
     for mark, pid in CHECK_RE.findall(text):
-        j = (job.get("judgments") or {}).get(pid.upper())
+        j = (job.get("judgments") or {}).get(pid.upper()) or (job.get("marks") or {}).get(pid.upper())
         if not j:
             continue
         on = mark.lower() == "x"
@@ -340,8 +347,10 @@ def read_checks(cfg: Config, job: dict) -> int:
 
 
 def quoted(job: dict) -> dict:
-    """인용문이 있는 판정만."""
-    return {pid: j for pid, j in (job.get("judgments") or {}).items() if j.get("quote")}
+    """인용문이 있는 판정(근거 찾기)과 핵심 구절(공부)."""
+    q = {pid: j for pid, j in (job.get("judgments") or {}).items() if j.get("quote")}
+    q.update({mid: m for mid, m in (job.get("marks") or {}).items() if m.get("quote")})
+    return q
 
 
 def check_count(job: dict, pids: list[str] | None = None) -> tuple[int, int]:
@@ -389,6 +398,9 @@ def write_job_note(cfg: Config, job: dict, stems: dict | None = None) -> Path:
             fm += ["concepts:"] + [f"  - {ystr('[[' + safe_name(c, 60) + ']]')}" for c in concepts]
     else:
         fm += ["concepts: [" + ", ".join(ystr(c) for c in job.get("concepts", [])) + "]"]
+        if job.get("marks"):
+            ck, tot = check_count(job)
+            fm += [f"key_passages: {tot}", f"quotes_checked: {ystr(f'{ck}/{tot}')}"]
     fm += ["tags:", f"  - sourceanchor/{'evidence' if job['mode'] == 'find' else 'study'}"] + [f"  - {topic_tag(c)}" for c in concepts] + ["---", ""]
     title = "근거 찾기" if job["mode"] == "find" else "공부"
     lines = fm + [
@@ -507,6 +519,7 @@ def _study_body(job: dict, stems: dict | None = None) -> list[str]:
             if step.get("why"):
                 lines.append(f"    - 왜: {step['why']}")
         lines.append("")
+    lines += _marks_body(job, stems)
     lines += ["## 개념별 후보", ""]
     for c in job.get("concepts", []):
         lines.append(f"### {c}")
@@ -517,6 +530,37 @@ def _study_body(job: dict, stems: dict | None = None) -> list[str]:
                 for pid in ids:
                     lines.append(f"    - {pid} · {paper_line(job['candidates'][pid])}")
         lines.append("")
+    added = [pid for pid, p in job["candidates"].items() if p.get("layer") == "added"]
+    if added:
+        lines.append(f"### {LAYER_KO['added']}")
+        lines += [f"- {pid} · {paper_line(job['candidates'][pid])}" for pid in added]
+        lines.append("")
+    return lines
+
+
+def _marks_body(job: dict, stems: dict | None = None) -> list[str]:
+    """공부 질문마다 Claude가 원문에서 찾아 기록한 핵심 구절. 구절마다 원문 스크랩·원문 여는 링크·확인 체크박스가 붙는다."""
+    stems = stems or {}
+    marks = job.get("marks") or {}
+    if not marks:
+        return []
+    ck, tot = check_count(job, list(marks))
+    lines = ["## 핵심 구절", "",
+             f"> 공부 질문마다 원문에서 찾은 문장입니다. 원문과 대조한 뒤 체크하세요 (현재 {ck}/{tot}).", ""]
+    questions = job.get("questions") or {}
+    order = list(questions) + sorted({m.get("question", "") for m in marks.values()} - set(questions))
+    for qid in order:
+        ms = [(mid, m) for mid, m in marks.items() if m.get("question", "") == qid]
+        if not ms:
+            continue
+        lines += [f"### {qid} · {questions.get(qid, '(질문 없음)')}", ""]
+        for mid, m in sorted(ms, key=lambda kv: int(kv[0][1:]) if kv[0][1:].isdigit() else 0):
+            p = job["candidates"].get(m["paper"], {})
+            icon, ko = ROLES.get(m.get("role", ""), ("🔖", m.get("role", "")))
+            lines += [f"#### {icon} {ko} · {mid} · {m['paper']} {cite_short(p)}", paper_line(p, stems.get(paper_key(p), ""))]
+            if m.get("note"):
+                lines.append(f"- 메모: {m['note']}")
+            lines += [""] + scrap_block(p, m, mid) + [""]
     return lines
 
 
