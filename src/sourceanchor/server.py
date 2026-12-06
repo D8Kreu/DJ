@@ -18,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
-from . import __version__, docs, fulltext, graph, search, sources as src, store
+from . import __version__, docs, fulltext, graph, search, sources as src, store, summary
 from .config import Config, ConfigError, load_config, require_vault
 from .fulltext import LEVEL_KO, page_ref
 from .sources import SourceError, Zotero, norm_doi, norm_title, zotero_link
@@ -33,6 +33,8 @@ INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하�
 공부 1회: sa_learn → (후보를 보고 순서를 정해) Zotero 저장 → sa_path → (이해한 내용 한두 문장) sa_finish.
 공부 핵심 구절: 사용자가 알고 싶은 것을 공부 질문으로 나눠, 저장한 논문마다 sa_study_passages(질문으로 원문 구절 찾기) → sa_mark(글자 그대로의
 핵심 구절 기록, 역할: 정의·식·그림·방법·결과·한계) → sa_highlight(Zotero PDF에 초록색 하이라이트, 그림은 영역 표시)를 부른다.
+공부 노트와 한 장 요약: 핵심 구절을 바탕으로 공부 노트(작업 노트와 같은 폴더의 '공부 노트(키워드)_날짜_n.md')를 쓴 뒤,
+그 내용으로 한 장 요약 인포그래픽 SVG를 그려 sa_summary_image로 넘기면 PNG가 되어 공부 노트에 들어간다. 그다음 sa_finish(file=공부 노트).
 후보 목록 밖에서 찾아 Zotero에 저장한 논문도 citekey(또는 DOI)로 sa_path 단계·sa_study_passages·sa_mark에 바로 쓸 수 있다.
 원고에서 인용이 필요한 문장 고르기: sa_scan. 고른 문장마다 집필 1회를 따로 돌린다.
 국내 문헌: KISTI ScienceON MCP 같은 다른 검색 MCP로 찾은 논문은 sa_add(job_id, papers, source)로 같은 작업에 들여와 판정한다. 그 MCP가 준 값만 넘긴다.
@@ -1013,6 +1015,44 @@ def sa_mark(
 # ======================================================================
 # 마무리·일지
 # ======================================================================
+@mcp.tool(name="sa_summary_image", annotations=RW)
+@guarded
+def sa_summary_image(
+    job_id: Annotated[str, Field(description="공부 작업 ID")],
+    svg: Annotated[str, Field(description="Claude가 그린 한 장 요약 SVG 전체('<svg'로 시작). " + summary.GUIDE, min_length=50)],
+) -> str:
+    """공부 노트에 넣을 '한 장 요약' 인포그래픽을 저장한다. 공부 노트를 쓴 뒤, sa_finish 전에 부른다.
+    SVG를 검사해 작업 폴더에 '키워드 한 장 요약.svg'로 저장하고, Edge/Chrome으로 PNG를 만들어
+    공부 노트의 '한눈에 보기' 아래에 끼워 넣는다(브라우저가 없으면 SVG를 넣는다). 같은 이름으로 다시 부르면 그림을 바꾼다.
+    그림 속 문장·수치는 공부 노트에서 원문과 대조한 것만 쓰고, 수치마다 (약어 p.N)을 붙인다. 실제 데이터가 아닌 그림은 '개념도'라고 적는다."""
+    cfg, led, _ = ctx()
+    job = led.get(job_id)
+    if job["mode"] != "learn":
+        return "한 장 요약은 공부 작업에만 씁니다."
+    size = summary.check_svg(svg)
+    note = store.study_output_path(cfg, job)
+    note.parent.mkdir(parents=True, exist_ok=True)
+    base = f"{store.study_keyword(job)} 한 장 요약"
+    svg_path, png_path = note.parent / f"{base}.svg", note.parent / f"{base}.png"
+    svg_path.write_text(svg.strip() + "\n", encoding="utf-8")
+    why = summary.render_png(cfg, svg_path, png_path, size)
+    shown = png_path if not why else svg_path
+    if why and png_path.exists():
+        png_path.unlink()  # 예전 그림이 남아 새 SVG와 어긋나지 않게
+    job["summary_image"] = {"svg": store.rel(cfg, svg_path), "image": store.rel(cfg, shown), "at": store.now()}
+    added = summary.embed(note, shown.name, svg_path.name) if note.is_file() else False
+    store.write_job_note(cfg, job)
+    _save(cfg, led)
+    lines = [f"## {job['id']} · 한 장 요약", f"- 그림: {store.rel(cfg, shown)} ({size[0]}×{size[1]})",
+             f"- 원본 SVG: {store.rel(cfg, svg_path)}"]
+    lines.append(f"- PNG를 만들지 못해 SVG를 넣었습니다: {why}" if why else "- PNG로 렌더링했습니다(2배 해상도). 사용자에게 보여 주고 확인받으세요.")
+    if note.is_file():
+        lines.append(f"- 공부 노트 [[{note.stem}]]에 {'넣었습니다' if added else '이미 들어 있어 그림 파일만 바꿨습니다'}.")
+    else:
+        lines.append(f"- 공부 노트가 아직 없습니다. 공부 노트를 쓸 때 '한눈에 보기' 아래에 `![[{shown.name}]]`를 넣으세요.")
+    return "\n".join(lines)
+
+
 @mcp.tool(name="sa_finish", annotations=RW)
 @guarded
 def sa_finish(
@@ -1044,7 +1084,9 @@ def sa_finish(
     w = store.week_summary(cfg, led, monday)
     head = f"**{job['id']}** 완료 · 1회 인정." if job["counted"] else f"**{job['id']}** 닫음 · 단계가 빠져 인정되지 않습니다."
     over = f"\n⚠️ 이번 주 상한({w['cap']}회)을 넘었습니다. 기록은 남지만 횟수로는 인정되지 않습니다." if w["counted"] > w["cap"] else ""
-    return f"{head}\n\n일지용 한 줄:\n> {store.log_line(cfg, job)}\n\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]{over}"
+    tip = ("\n\n참고: 이 공부 작업에는 아직 한 장 요약 이미지가 없습니다. 공부 노트 내용으로 sa_summary_image를 부르면 노트에 들어갑니다."
+           if job["mode"] == "learn" and file.strip() and not job.get("summary_image") else "")
+    return f"{head}\n\n일지용 한 줄:\n> {store.log_line(cfg, job)}\n\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]{over}{tip}"
 
 
 @mcp.tool(name="sa_withdraw", annotations=RW)

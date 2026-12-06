@@ -508,6 +508,8 @@ def scrap_block(p: dict, j: dict, pid: str) -> list[str]:
 def _study_body(job: dict, stems: dict | None = None) -> list[str]:
     stems = stems or {}
     lines = []
+    if (img := job.get("summary_image")) and img.get("image"):
+        lines += ["> [!tip]- 한 장 요약 (펼쳐 보기) · 공부 노트에도 들어 있습니다", f"> ![[{Path(img['image']).name}]]", ""]
     path = job.get("path") or []
     if path:
         lines += ["## 읽는 순서", ""]

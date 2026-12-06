@@ -464,6 +464,38 @@ def test_study_marks_highlight_and_outside_paper(env, monkeypatch):
     assert "M1 지움" in server.sa_mark(jid, remove=["M1"])
 
 
+def test_summary_image_saved_rendered_and_embedded(env, monkeypatch):
+    from sourceanchor import summary
+    out = server.sa_learn(sentence="T-RAIM의 개념에 대해 공부하고 싶다.", concepts=["T-RAIM"], keyword="T-RAIM")
+    jid = out.split("## ")[1].split(" ·")[0]
+    svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1120"><rect width="1600" height="1120" fill="#fff"/><text x="10" y="30">T-RAIM 한 장 요약</text></svg>'
+    # 안전 검사: 스크립트·외부 링크·SVG가 아닌 것은 거부
+    assert "오류" in server.sa_summary_image(jid, svg.replace("<text", "<script>x</script><text"))
+    assert "오류" in server.sa_summary_image(jid, svg.replace("<rect", '<image href="https://e.com/a.png"/><rect'))
+    assert "오류" in server.sa_summary_image(jid, "<html><body>" + "x" * 60 + "</body></html>")
+    # 공부 노트가 없으면 파일만 만들고 넣을 줄을 알려 준다. 브라우저가 없으면 SVG를 쓴다
+    monkeypatch.setattr(summary, "browser_path", lambda cfg: "")
+    r = server.sa_summary_image(jid, svg)
+    assert "T-RAIM 한 장 요약.svg" in r and "Edge/Chrome을 찾지 못했습니다" in r and "공부 노트가 아직 없습니다" in r
+    cfg = server.load_config()
+    job = server.Ledger(cfg).jobs[jid]
+    note = server.store.study_output_path(cfg, job)
+    note.write_text("# 공부 노트\n\n> [!abstract] 한눈에 보기\n> - 요점\n\n**약어**\n", encoding="utf-8")
+    # 브라우저가 PNG를 만들면 PNG를 '한눈에 보기' 바로 아래에 넣는다. 다시 불러도 한 번만 들어간다
+    def fake_render(cfg, svg_path, png_path, size, scale=2):
+        png_path.write_bytes(b"\x89PNG" + b"0" * 2000)
+        return ""
+    monkeypatch.setattr(summary, "render_png", fake_render)
+    r = server.sa_summary_image(jid, svg)
+    assert "PNG로 렌더링" in r and "넣었습니다" in r
+    text = note.read_text(encoding="utf-8")
+    assert text.index("![[T-RAIM 한 장 요약.png]]") > text.index("> - 요점") and text.index("![[T-RAIM 한 장 요약.png]]") < text.index("**약어**")
+    assert "이미 들어 있어" in server.sa_summary_image(jid, svg)
+    assert note.read_text(encoding="utf-8").count("![[T-RAIM 한 장 요약.png]]") == 1
+    work = next(note.parent.glob("작업 노트*.md")).read_text(encoding="utf-8")
+    assert "> ![[T-RAIM 한 장 요약.png]]" in work
+
+
 def test_study_mark_limit_per_question_and_paper(env):
     out = server.sa_learn(sentence="LEO 정밀궤도결정 개념을 정리하고 싶다.", concepts=["precise orbit determination"])
     jid = out.split("## ")[1].split(" ·")[0]
