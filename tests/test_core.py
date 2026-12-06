@@ -437,6 +437,9 @@ def test_study_marks_highlight_and_outside_paper(env, monkeypatch):
     text = note.read_text(encoding="utf-8")
     assert "## 핵심 구절" in text and "### Q1 · 방송궤도력만으로" in text and "^check-m1" in text and "key_passages: 1" in text
     assert "### 추가로 찾은 문헌" in text
+    # 논문별로 묶어 논문 정보는 한 번만, 검색 후보는 접힌 칸에
+    assert "| 논문 | 구절 | 질문 |" in text and "#### 📄 " in text and "· X1 · 구절 1개" in text and "##### 🛠️ 방법 · M1" in text
+    assert "> [!note]- 검색 후보 " in text and "> ### broadcast ephemerides" in text
     # 체크박스 왕복
     note.write_text(text.replace("- [ ] 원문에서 이 문장을 직접 확인함", "- [x] 원문에서 이 문장을 직접 확인함"), encoding="utf-8")
     server.sa_relink()

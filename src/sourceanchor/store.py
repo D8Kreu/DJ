@@ -520,16 +520,22 @@ def _study_body(job: dict, stems: dict | None = None) -> list[str]:
                 lines.append(f"    - 왜: {step['why']}")
         lines.append("")
     lines += _marks_body(job, stems)
-    lines += ["## 개념별 후보", ""]
+    # 검색 후보는 읽지 않은 목록이라 접어 둔다. 저장해 읽은 문헌과 섞여 보이지 않게 한다.
+    cand, n = [], 0
     for c in job.get("concepts", []):
-        lines.append(f"### {c}")
+        cand.append(f"### {c}")
         for layer in ("reading", "intro", "origin", "recent"):
             ids = [pid for pid, p in job["candidates"].items() if p.get("concept") == c and p.get("layer") == layer]
             if ids:
-                lines.append(f"- **{LAYER_KO[layer]}**")
+                cand.append(f"- **{LAYER_KO[layer]}**")
                 for pid in ids:
-                    lines.append(f"    - {pid} · {paper_line(job['candidates'][pid])}")
-        lines.append("")
+                    cand.append(f"    - {pid} · {paper_line(job['candidates'][pid])}")
+                n += len(ids)
+        cand.append("")
+    lines += ["## 개념별 후보", "",
+              f"> [!note]- 검색 후보 {n}편 (펼쳐 보기) · 저장해 읽은 문헌은 위 '읽는 순서'와 '핵심 구절'에 있습니다"]
+    lines += [f"> {x}" if x else ">" for x in cand]
+    lines.append("")
     added = [pid for pid, p in job["candidates"].items() if p.get("layer") == "added"]
     if added:
         lines.append(f"### {LAYER_KO['added']}")
@@ -549,18 +555,39 @@ def _marks_body(job: dict, stems: dict | None = None) -> list[str]:
              f"> 공부 질문마다 원문에서 찾은 문장입니다. 원문과 대조한 뒤 체크하세요 (현재 {ck}/{tot}).", ""]
     questions = job.get("questions") or {}
     order = list(questions) + sorted({m.get("question", "") for m in marks.values()} - set(questions))
+
+    def num(mid: str) -> int:
+        return int(mid[1:]) if mid[1:].isdigit() else 0
+
+    # 논문별 한눈에 보기: 어느 논문에서 몇 개를, 어느 질문에 답하려고 뽑았는지
+    by_paper: dict[str, list[str]] = {}
+    for mid in sorted(marks, key=num):
+        by_paper.setdefault(marks[mid]["paper"], []).append(mid)
+    lines += ["| 논문 | 구절 | 질문 |", "| --- | --- | --- |"]
+    for pid, mids in by_paper.items():
+        p = job["candidates"].get(pid, {})
+        stem = stems.get(paper_key(p), "")
+        name = f"[[{stem}\\|{cite_short(p)}]]" if stem else cite_short(p)
+        qs = [q for q in order if any(marks[m].get("question", "") == q for m in mids)]
+        lines.append(f"| {name} · {pid} | {len(mids)}개 | {', '.join(qs)} |")
+    lines.append("")
+
     for qid in order:
-        ms = [(mid, m) for mid, m in marks.items() if m.get("question", "") == qid]
+        ms = sorted(((mid, m) for mid, m in marks.items() if m.get("question", "") == qid), key=lambda kv: num(kv[0]))
         if not ms:
             continue
         lines += [f"### {qid} · {questions.get(qid, '(질문 없음)')}", ""]
-        for mid, m in sorted(ms, key=lambda kv: int(kv[0][1:]) if kv[0][1:].isdigit() else 0):
-            p = job["candidates"].get(m["paper"], {})
-            icon, ko = ROLES.get(m.get("role", ""), ("🔖", m.get("role", "")))
-            lines += [f"#### {icon} {ko} · {mid} · {m['paper']} {cite_short(p)}", paper_line(p, stems.get(paper_key(p), ""))]
-            if m.get("note"):
-                lines.append(f"- 메모: {m['note']}")
-            lines += [""] + scrap_block(p, m, mid) + [""]
+        # 같은 논문의 구절을 모아, 논문 정보는 한 번만 보여 준다
+        groups: dict[str, list] = {}
+        for mid, m in ms:
+            groups.setdefault(m["paper"], []).append((mid, m))
+        for pid, items in groups.items():
+            p = job["candidates"].get(pid, {})
+            lines += [f"#### 📄 {cite_short(p)} · {pid} · 구절 {len(items)}개", paper_line(p, stems.get(paper_key(p), "")), ""]
+            for mid, m in items:
+                icon, ko = ROLES.get(m.get("role", ""), ("🔖", m.get("role", "")))
+                lines.append(f"##### {icon} {ko} · {mid}" + (f" — {m['note']}" if m.get("note") else ""))
+                lines += scrap_block(p, m, mid) + [""]
     return lines
 
 
