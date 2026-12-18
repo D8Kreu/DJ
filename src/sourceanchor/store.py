@@ -187,7 +187,11 @@ def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
     ok_arts = [a for a in st["artifacts"] if a.get("ok") is not False]
     if sid == "search":
         if job["mode"] == "learn":
-            return f"{label}: OpenAlex 층별 검색(개념 {len(job.get('concepts', []))}개) → 후보 {len(cands)}편"
+            cs = job.get("concepts", [])
+            layered = sum(1 for k in cands if k.startswith("C"))  # 층별 후보(C…)만. 목록 밖에서 더 찾은 문헌(X…)은 따로
+            extra = len(cands) - layered
+            return (f"{label}: OpenAlex 층별 검색(개념 {len(cs)}개: {'·'.join(cs)}) → 후보 {layered}편"
+                    + (f" + 추가로 찾은 문헌 {extra}편" if extra else ""))
         full = sum(1 for c in cands.values() if c.get("level") == "fulltext")
         src = "·".join(_sources(job)) or "검색"
         return f"{label}: {src} → 후보 {len(cands)}편 원문 확인(전문 {full}편)"
@@ -226,9 +230,11 @@ def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
         where = " ".join(x for x in (job.get("manuscript", ""), job.get("target", "")) if x)
         if job["mode"] == "find":
             return f"{label}: {where + '에 ' if where else '원고에 '}\"{text}\" 반영" + (f" ({', '.join(files)})" if files else "")
+        img = (job.get("summary_image") or {}).get("image")
+        pic = f" · 한 장 요약 그림 「{Path(img).stem}」" if img else ""
         if files:
-            return f"{label}: {'·'.join(f'「{Path(f).stem}」' for f in files)} · 이해한 내용 \"{text}\""
-        return f"{label}: 이해한 내용 \"{text}\""
+            return f"{label}: {'·'.join(f'「{Path(f).stem}」' for f in files)}{pic} · 이해한 내용 \"{text}\""
+        return f"{label}: {pic[3:] + ' · ' if pic else ''}이해한 내용 \"{text}\""
     names = [a.get("label") or a["ref"] for a in ok_arts]
     return f"{label}: {st['summary']}" + (f" ({', '.join(names[:3])})" if names else "")
 

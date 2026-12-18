@@ -148,7 +148,14 @@ def acquire(p: dict, cache_dir: Path, zot: Zotero | None, email: str = "", max_m
     if cpath.is_file() and not refresh:
         cached = json.loads(cpath.read_text(encoding="utf-8"))
         # 발췌·초록만 있던 논문은 그 뒤 Zotero에 PDF가 생겼을 수 있으므로 다시 본다
-        if cached.get("level") == "fulltext" or not p.get("zotero_key"):
+        # 같은 DOI의 예전 Zotero 항목(지운 항목 포함)에서 읽어 둔 캐시면 첨부 키가 지금 항목의 것이 아니다 → 다시 읽는다
+        stale = False
+        if cached.get("attachment") and zot and p.get("zotero_key"):
+            from .sources import zotero_attachment_keys
+
+            keys = zotero_attachment_keys(zot, p["zotero_key"])
+            stale = keys is not None and cached["attachment"] not in keys
+        if not stale and (cached.get("level") == "fulltext" or not p.get("zotero_key")):
             return cached
     result = {"level": "none", "origin": "", "pages": []}
     scanned = ""

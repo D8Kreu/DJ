@@ -98,7 +98,9 @@ def render_png(cfg: Config, svg_path: Path, png_path: Path, size: tuple[int, int
     if not exe:
         return "Edge/Chrome을 찾지 못했습니다(설정 'browser'에 실행 파일 경로를 적으면 씁니다)"
     w, h = size
-    with tempfile.TemporaryDirectory(prefix="sa-render-") as prof:
+    # 브라우저가 끝난 뒤에도 잠깐 프로필 캐시 파일을 잡고 있어 Windows에서 지우기가 실패할 수 있다.
+    # PNG는 이미 만들어졌으므로 정리 실패로 작업 전체를 멈추지 않는다.
+    with tempfile.TemporaryDirectory(prefix="sa-render-", ignore_cleanup_errors=True) as prof:
         out = Path(prof) / "shot.png"
         cmd = [exe, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                f"--force-device-scale-factor={scale}", f"--window-size={w},{h}",

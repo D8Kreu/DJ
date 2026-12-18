@@ -234,6 +234,16 @@ def zotero_pdf_link(attachment_key: str, page: int | None = None, annotation: st
     return f"zotero://open-pdf/library/items/{attachment_key}" + ("?" + "&".join(q) if q else "")
 
 
+def zotero_attachment_keys(zot: "Zotero", zotero_key: str) -> set[str] | None:
+    """Zotero 항목의 PDF 첨부 키들. 물어보지 못하면 None(그때는 판단하지 않는다)."""
+    try:
+        children = zot._get(f"/api/users/0/items/{zotero_key}/children", format="json").json()
+    except (SourceError, ValueError, AttributeError):
+        return None
+    return {ch["key"] for ch in children
+            if ch.get("data", {}).get("itemType") == "attachment" and ch.get("data", {}).get("contentType") == "application/pdf"}
+
+
 def zotero_attachment_for(zot: "Zotero", zotero_key: str, path: Path) -> str:
     """Zotero 항목의 PDF 첨부 중 path와 같은 파일의 첨부 키. 못 찾으면 ''."""
     try:

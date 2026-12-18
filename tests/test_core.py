@@ -461,6 +461,8 @@ def test_study_marks_highlight_and_outside_paper(env, monkeypatch):
     assert m1["checked"] is True and m1["highlights"][0]["key"] == "ANN77777" and m1["note"] == "핵심"
     r = server.sa_finish(jid, "방송궤도력만으로도 실시간 궤도결정을 한다는 것을 이해했다.")
     assert "1회 인정" in r and "핵심 구절 1개(Zotero 하이라이트 1개)" in r
+    # 일지 줄에 개념 이름이 들어가고, 목록 밖에서 더 찾은 문헌(X1)은 층별 후보 수와 따로 센다
+    assert "OpenAlex 층별 검색(개념 1개: broadcast ephemerides) → 후보 1편 + 추가로 찾은 문헌 1편" in r
     assert "M1 지움" in server.sa_mark(jid, remove=["M1"])
 
 
@@ -494,6 +496,10 @@ def test_summary_image_saved_rendered_and_embedded(env, monkeypatch):
     assert note.read_text(encoding="utf-8").count("![[T-RAIM 한 장 요약.png]]") == 1
     work = next(note.parent.glob("작업 노트*.md")).read_text(encoding="utf-8")
     assert "> ![[T-RAIM 한 장 요약.png]]" in work
+    server.sa_finish(jid, "T-RAIM은 수신기가 시각해의 무결성을 스스로 검사하는 방법이다.", file=str(note))
+    cfg = server.load_config()
+    line = server.store.log_line(cfg, server.Ledger(cfg).jobs[jid])
+    assert "· 한 장 요약 그림 「T-RAIM 한 장 요약」 · 이해한 내용" in line
 
 
 def test_study_mark_limit_per_question_and_paper(env):
