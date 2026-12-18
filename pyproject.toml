@@ -1,7 +1,7 @@
 [project]
 name = "sourceanchor-mcp"
 version = "0.1.0"
-description = "문장 하나를 주면 그 문장을 뒷받침(또는 반박)하는 원문 문장을 쪽 번호와 함께 찾아 주고, 이해가 안 되는 문장은 읽는 순서를 만들어 주는 MCP 서버"
+description = "문장 하나를 주면 그 문장을 뒷받침하는 원문 문장을 쪽 번호와 함께 찾아 주고(찾은 문헌이 반대 결과면 반박으로 표시), 이해가 안 되는 문장은 읽는 순서를 만들어 주는 MCP 서버"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

@@ -1,6 +1,6 @@
 """SourceAnchor MCP 서버 (stdio).
 
-문장 하나 → 뒷받침(또는 반박)하는 원문 문장과 쪽. 이해가 안 되는 문장 → 입문·원전·최신 순서의 읽기 목록.
+문장 하나 → 뒷받침하는 원문 문장과 쪽(찾은 문헌이 반대 결과면 반박으로 표시). 이해가 안 되는 문장 → 입문·원전·최신 순서의 읽기 목록.
 판단(검색어 만들기, 근거 판정)은 이 서버를 부르는 Claude가 하고, 서버는 검색·원문 확보·인용문 실재 확인·기록을 맡는다.
 """
 
@@ -27,7 +27,7 @@ from .store import LAYER_KO, NEEDS_QUOTE, VERDICTS, Ledger
 from .text import find_quote, load_profile, rank_passages, tokens, expand_query
 from .text import locate_quote as text_locate
 
-INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하거나 반박하는 '원문 문장과 쪽'을 찾아 주고, 이해가 안 되는 문장에는 읽는 순서를 만들어 준다.
+INSTRUCTIONS = """SourceAnchor는 문장 하나를 뒷받침하는 '원문 문장과 쪽'을 찾아 주고(찾은 문헌이 반대 결과면 반박으로 판정), 이해가 안 되는 문장에는 읽는 순서를 만들어 준다.
 
 집필(근거 찾기) 1회: sa_find → (후보 구절을 읽고) sa_judge → (뒷받침 문헌을 Zotero MCP로 저장) sa_note → (원고에 넣은 문장) sa_finish.
 공부 1회: sa_learn → (후보를 보고 순서를 정해) Zotero 저장 → sa_path → (이해한 내용 한두 문장) sa_finish.
