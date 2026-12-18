@@ -1,0 +1,45 @@
+{
+  "_설명": "Claude 데스크톱 앱 설정(%APPDATA%\\Claude\\claude_desktop_config.json) 예시. 실제로 쓰는 설정에서 키·토큰·개인 경로를 <…>로 바꿨습니다. sourceanchor만 필수이고, 나머지는 함께 쓰는 MCP입니다.",
+  "mcpServers": {
+    "sourceanchor": {
+      "command": "uv",
+      "args": ["run", "--directory", "<SOURCEANCHOR_폴더_경로>", "sourceanchor-mcp"]
+    },
+    "zotero": {
+      "command": "zotero-mcp",
+      "env": {
+        "ZOTERO_LOCAL": "true",
+        "ZOTERO_API_KEY": "<ZOTERO_웹_API_키>",
+        "ZOTERO_LIBRARY_ID": "<ZOTERO_사용자_ID>"
+      }
+    },
+    "openalex-mcp-server": {
+      "command": "npx",
+      "args": ["-y", "@cyanheads/openalex-mcp-server"],
+      "env": { "OPENALEX_API_KEY": "<OPENALEX_키>" }
+    },
+    "aira-semanticscholar": {
+      "command": "npx",
+      "args": ["-y", "aira-semanticscholar"],
+      "env": { "SEMANTIC_SCHOLAR_API_KEY": "<SEMANTIC_SCHOLAR_키>" }
+    },
+    "kisti": {
+      "command": "uv",
+      "args": ["--directory", "<KISTI_MCP_폴더_경로>", "run", "--python", "3.12", "python", "kisti_mcp.py"],
+      "env": {
+        "SCIENCEON_API_KEY": "<SCIENCEON_키>",
+        "SCIENCEON_CLIENT_ID": "<SCIENCEON_클라이언트_ID>",
+        "SCIENCEON_MAC_ADDRESS": "<등록한_MAC_주소>"
+      }
+    },
+    "mcp-obsidian": {
+      "command": "uvx",
+      "args": ["mcp-obsidian"],
+      "env": {
+        "OBSIDIAN_API_KEY": "<OBSIDIAN_LOCAL_REST_API_키>",
+        "OBSIDIAN_HOST": "127.0.0.1",
+        "OBSIDIAN_PORT": "27124"
+      }
+    }
+  }
+}

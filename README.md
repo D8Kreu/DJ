@@ -116,7 +116,7 @@ Claude 데스크톱 앱의 `claude_desktop_config.json`:
 }
 ```
 
-Zotero에 저장하려면 Zotero MCP가, 검색 결과를 보며 더 찾으려면 Semantic Scholar·OpenAlex MCP가 함께 있으면 좋습니다(필수는 아님).
+Zotero에 저장하려면 Zotero MCP가, 검색 결과를 보며 더 찾으려면 Semantic Scholar·OpenAlex MCP가 함께 있으면 좋습니다(필수는 아님). 함께 쓰는 MCP까지 넣은 전체 예시(키·경로는 가림)는 [docs/claude_desktop_config.example.json](docs/claude_desktop_config.example.json)에 있습니다.
 
 ### 키 (모두 무료, 선택)
 
@@ -165,6 +165,29 @@ pip install ocrmypdf
 ```
 
 검색 · Zotero 수집 · Obsidian 정리 · 산출의 네 단계에 확인된 산출물이 모두 있어야 1회로 인정됩니다. 같은 문장으로 새 작업을 만들려 하면 경고합니다(한 작업을 쪼개지 않기 위해). 실제로 하지 않은 단계는 기록하지 않습니다.
+
+## 프롬프트와 스킬
+
+**MCP 프롬프트** (서버에 들어 있음, Claude 앱에서 `/`로 부름)
+
+| 프롬프트 | 하는 일 |
+|---|---|
+| `cite_sentence` | 원고 문장 하나에 근거를 찾아 인용을 단다(집필 1회) |
+| `study_sentence` | 이해가 안 되는 문장의 개념을 공부할 읽기 순서를 만든다(공부 1회) |
+| `scan_manuscript` | 원고에서 인용이 필요한 문장을 골라 하나씩 근거를 찾는다 |
+
+**스킬** ([skills/](skills/)): 실제로 쓰면서 다듬은 전체 절차입니다. 지킬 원칙, 도구 순서, 끝맺음 메시지 형식, 일지 한 줄 형식이 들어 있습니다.
+
+| 스킬 | 하는 일 |
+|---|---|
+| [sourceanchor-study](skills/sourceanchor-study/SKILL.md) | 개념 공부 1회: 후보 → 고른 문헌만 저장 → 핵심 구절·하이라이트 → 공부 노트·한 장 요약 → 일지 |
+| [sourceanchor-cite](skills/sourceanchor-cite/SKILL.md) | 집필 1회: 검색 → 구절 판정 → 고른 문헌 저장 → 근거 노트 → 원고 반영 |
+
+Claude Code에서는 폴더를 `~/.claude/skills/` 아래에 복사하면 됩니다. Claude 앱에서는 폴더를 zip으로 묶어 스킬로 올립니다.
+
+## 오류 대응과 실패 사례
+
+도구는 실패해도 죽지 않고 `오류: …` 한 줄로 이유를 알립니다. 건너뛴 검색 출처, 못 구한 원문, 거부한 인용문은 결과와 기록에 그대로 남습니다. 서버의 대응 방식과 실제로 겪은 실패 사례(Zotero 동기화, citekey, 렌더링, 출판사 차단, API 한도, 주제에서 벗어난 후보 등)와 그 대응은 [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)에 정리했습니다.
 
 ## 한계
 
