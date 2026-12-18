@@ -90,6 +90,8 @@ SourceAnchor는 다른 검색 MCP의 결과를 받아들입니다. 예를 들어
 
 ## 설치
 
+> **MCP를 처음 써 본다면** [docs/INSTALL.md](docs/INSTALL.md)를 따라 하세요. 준비물 설치부터 Claude 앱 등록, 연결 확인, 첫 사용, 막히는 곳까지 단계별로 적었습니다. 아래는 MCP에 익숙한 사람을 위한 요약입니다.
+
 [uv](https://docs.astral.sh/uv/)가 필요합니다.
 
 ```powershell
