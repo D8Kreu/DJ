@@ -122,7 +122,8 @@ def env(tmp_path, monkeypatch):
     vault = tmp_path / "vault"
     vault.mkdir()
     cfgf = tmp_path / "cfg.json"
-    cfgf.write_text(json.dumps({"vault": str(vault), "student_name": "테스트"}), encoding="utf-8")
+    # 예전 설정 파일에 남아 있는 일지 키(student_name·weekly_cap)는 읽혀도 쓰이지 않는다
+    cfgf.write_text(json.dumps({"vault": str(vault), "student_name": "테스트", "weekly_cap": 10}), encoding="utf-8")
     monkeypatch.setenv("SOURCEANCHOR_CONFIG", str(cfgf))
     monkeypatch.setattr(server, "Zotero", FakeZotero)
     paper = {"doi": "10.1002/navi.416", "title": "Precise real-time navigation of LEO satellites using GNSS broadcast ephemerides",
@@ -159,7 +160,8 @@ def test_find_judge_note_finish(env):
     r = server.sa_note(jid, ["hauschildPrecise2021"])
     assert "✅ hauschildPrecise2021" in r and "↔ P1" in r
     r = server.sa_finish(jid, "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [3].")
-    assert "1회 인정" in r
+    assert "1회 인정" in r and "일지" not in r
+    assert not (env / "14. SourceAnchor" / "Weekly").exists()  # 주간 일지 노트는 더 만들지 않는다
     note = next((env / "14. SourceAnchor" / "Evidence").glob("*.md")).read_text(encoding="utf-8")
     assert "we revisit the use of broadcast ephemerides" in note and "counted: true" in note
     # 같은 문장으로 새 작업을 만들려 하면 경고
@@ -234,21 +236,6 @@ def test_sa_add_imports_external_paper(env, monkeypatch):
     assert 'KISTI ScienceON "GPS 방송궤도력 SISRE"' in [a["label"] for a in led.jobs[jid]["stages"]["search"]["artifacts"]]
 
 
-def test_log_line_reads_as_stage_and_output(env):
-    out = server.sa_find(sentence="LEO 위성 궤도 결정은 방송궤도력만으로도 가능하다고 알려져 있다.", queries=["LEO orbit determination broadcast ephemerides"],
-                         manuscript="JANT 2026", target="Ⅰ장")
-    jid = out.split("## ")[1].split(" ·")[0]
-    server.sa_judge(jid, [server.Judgment(paper="P1", verdict="supports", quote="we revisit the use of broadcast ephemerides as the sole source of GNSS orbit and clock information")])
-    server.sa_note(jid, ["hauschildPrecise2021"])
-    server.sa_finish(jid, "LEO 위성 궤도 결정은 방송궤도력만으로도 가능하다 [3].")
-    cfg = server.load_config()
-    line = server.store.log_line(cfg, server.Ledger(cfg).jobs[jid])
-    assert "검색: OpenAlex → 후보 1편 원문 확인(전문 1편)" in line
-    assert "Zotero 수집: Hauschild and Montenbruck 2021 (1편)" in line
-    assert "Obsidian 정리: 근거 노트 「" in line and "(판정 1편: 뒷받침 1)" in line
-    assert '산출: JANT 2026 Ⅰ장에 "LEO 위성 궤도 결정은 방송궤도력만으로도 가능하다 [3]." 반영' in line
-
-
 # ---------- 노트 사이 연결 ----------
 def _run_job(sentence, target, output, concepts):
     out = server.sa_find(sentence=sentence, queries=["LEO orbit determination broadcast ephemerides"], manuscript="JANT 2026", target=target)
@@ -287,7 +274,7 @@ def test_withdraw_uncounts_and_marks_notes(env):
     j1, _ = _run_job("LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다고 알려져 있다.", "I장 첫째 문단 셋째 문장",
                      "LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다 [6].", ["LEO 정밀궤도결정"])
     r = server.sa_withdraw(j1, "원고에서 인용을 뺌")
-    assert "산출 취소" in r and "인정 0/10회" in r
+    assert "산출 취소" in r and "1회에서 뺐습니다" in r
     cfg = server.load_config()
     job = server.Ledger(cfg).jobs[j1]
     assert not job["counted"] and "output" not in job["stages"] and job["withdrawn"]["output"].endswith("[6].")
@@ -313,15 +300,6 @@ def test_stale_paper_notes_removed_unless_memo(env):
     r = server.sa_relink()
     assert "지난 논문 노트 1개 정리" in r
     assert not (papers / "@oldKey.md").exists() and (papers / "@kept.md").exists() and (papers / "@hauschildPrecise2021.md").exists()
-
-
-def test_log_line_keeps_full_output_sentence(env):
-    long = ("실시간으로 결정된 궤도가 항법 서비스에 직접 사용되므로, 궤도 결정 결과의 안전성과 신뢰성을 보장하는 무결성 감시가 필요하며, "
-            "이 문장은 일부러 길게 써서 일지에서 잘리지 않는지 확인한다 [8]-[10].")
-    jid, _ = _run_job("LEO 위성은 방송궤도력으로 실시간 궤도를 결정할 수 있다고 알려져 있다.", "I장 둘째 문단 첫째 문장", long, ["무결성 감시"])
-    cfg = server.load_config()
-    line = server.store.log_line(cfg, server.Ledger(cfg).jobs[jid])
-    assert f'"{long}" 반영' in line and "…" not in line.split("산출:")[1]
 
 
 # ---------- 원문 확인(스크랩·체크·하이라이트·OCR) ----------
@@ -460,9 +438,7 @@ def test_study_marks_highlight_and_outside_paper(env, monkeypatch):
     m1 = server.Ledger(cfg).jobs[jid]["marks"]["M1"]
     assert m1["checked"] is True and m1["highlights"][0]["key"] == "ANN77777" and m1["note"] == "핵심"
     r = server.sa_finish(jid, "방송궤도력만으로도 실시간 궤도결정을 한다는 것을 이해했다.")
-    assert "1회 인정" in r and "핵심 구절 1개(Zotero 하이라이트 1개)" in r
-    # 일지 줄에 개념 이름이 들어가고, 목록 밖에서 더 찾은 문헌(X1)은 층별 후보 수와 따로 센다
-    assert "OpenAlex 층별 검색(개념 1개: broadcast ephemerides) → 후보 1편 + 추가로 찾은 문헌 1편" in r
+    assert "1회 인정" in r
     assert "M1 지움" in server.sa_mark(jid, remove=["M1"])
 
 
@@ -497,9 +473,8 @@ def test_summary_image_saved_rendered_and_embedded(env, monkeypatch):
     work = next(note.parent.glob("작업 노트*.md")).read_text(encoding="utf-8")
     assert "> ![[T-RAIM 한 장 요약.png]]" in work
     server.sa_finish(jid, "T-RAIM은 수신기가 시각해의 무결성을 스스로 검사하는 방법이다.", file=str(note))
-    cfg = server.load_config()
-    line = server.store.log_line(cfg, server.Ledger(cfg).jobs[jid])
-    assert "· 한 장 요약 그림 「T-RAIM 한 장 요약」 · 이해한 내용" in line
+    out = server.Ledger(server.load_config()).jobs[jid]["stages"]["output"]
+    assert out["summary"] == "공부 노트" and any(a["kind"] == "file" and a["ok"] for a in out["artifacts"])
 
 
 def test_study_mark_limit_per_question_and_paper(env):

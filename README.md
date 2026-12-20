@@ -33,14 +33,13 @@ Claude에게 말하면 됩니다. 도구 이름을 외울 필요는 없습니다
 | 문장에 인용 달기 | "이 문장 근거 찾아 줘: …" 또는 `/cite_sentence` |
 | 모르는 개념 공부 | "Wang 2022 논문 5쪽의 이 문장이 이해가 안 돼: …" 또는 `/study_sentence` |
 | 원고에서 인용이 필요한 문장 고르기 | "D:/논문/초안.hwp에서 인용이 필요한 문장 찾아 줘" 또는 `/scan_manuscript` |
-| 이번 주 일지 | "이번 주 SourceAnchor 일지 docx로 만들어 줘" |
 
 ### 집필 1회 (문장 하나)
 
 1. `sa_find` — 검색(Zotero → Semantic Scholar 논문·본문 발췌 → OpenAlex), 상위 논문의 원문 확보, 문장과 가까운 구절과 쪽
 2. `sa_judge` — Claude가 구절만 보고 판정. 인용문이 원문에 없으면 거부
 3. 사용자가 고른 문헌을 Zotero MCP로 저장 → `sa_note` — Zotero 확인 + Obsidian 근거 노트
-4. `sa_finish` — 원고에 넣은 문장 기록. 네 단계가 다 있으면 1회 인정, 일지용 한 줄
+4. `sa_finish` — 원고에 넣은 문장 기록. 네 단계가 다 있으면 1회 인정
 
 ### 국내 문헌 (KISTI ScienceON 등 다른 검색 MCP와 함께)
 
@@ -70,7 +69,7 @@ SourceAnchor는 다른 검색 MCP의 결과를 받아들입니다. 예를 들어
 
 | 도구 | 하는 일 |
 |---|---|
-| `sa_status` | 설정, 출처 연결(키·한도), 이번 주 횟수 |
+| `sa_status` | 설정, 출처 연결(키·한도), 작업 수와 1회 인정 횟수 |
 | `sa_find` | 근거 후보 검색 + 원문 확보 + 구절 |
 | `sa_passages` | 후보 하나의 원문에서 구절 더 보기 |
 | `sa_add` | 다른 검색 MCP(KISTI ScienceON, PubMed, Scite 등)가 찾은 논문을 작업에 들여와 원문·구절 확보 |
@@ -86,7 +85,6 @@ SourceAnchor는 다른 검색 MCP의 결과를 받아들입니다. 예를 들어
 | `sa_relink` | 기록에서 노트 연결 다시 만들기, 작업의 개념·원고 위치 고치기, 체크한 '원문 확인' 반영 |
 | `sa_highlight` | Zotero PDF에 인용문(근거 찾기)·핵심 구절(공부, 초록색)을 하이라이트할 위치(첨부 키·쪽·원문 문장)를 주고, 만든 하이라이트를 기록 |
 | `sa_jobs` | 최근 작업과 단계 진행 |
-| `sa_weekly_log` | 주간 일지 표, 수업 서식 docx |
 | `sa_scan` | 원고(docx·md·txt·pdf·hwp·hwpx)에서 인용이 필요해 보이는 문장 |
 
 ## 설치
@@ -135,9 +133,9 @@ Zotero에 저장하려면 Zotero MCP가, 검색 결과를 보며 더 찾으려�
 
 `field`의 기본값은 `navigation`입니다(NAVIGATION, GPS Solutions, ION, JANT 등을 우선하고 SISRE ↔ signal-in-space range error 같은 약어를 같은 말로 봄). 다른 분야는 `~/.sourceanchor/profiles/<이름>.json`에 같은 형식으로 만들고 `field`에 이름을 적습니다. 없애려면 `""`.
 
-## 기록과 주간 일지
+## 기록과 노트
 
-볼트의 `14. SourceAnchor/` 아래에 `Evidence/`(근거 노트), `Papers/`(논문 노트), `Manuscripts/`(원고 노트), `Study/`(공부 작업마다 `키워드_날짜_n/` 폴더: 작업 노트와 그 산출물인 공부 노트), `Concepts/`(개념 노트), `Weekly/`(주간 노트)가 생깁니다. 원본 기록은 `.sourceanchor/ledger.json`이고, 원문 캐시도 같은 폴더에 있습니다.
+볼트의 `14. SourceAnchor/` 아래에 `Evidence/`(근거 노트), `Papers/`(논문 노트), `Manuscripts/`(원고 노트), `Study/`(공부 작업마다 `키워드_날짜_n/` 폴더: 작업 노트와 그 산출물인 공부 노트), `Concepts/`(개념 노트)가 생깁니다. 원본 기록은 `.sourceanchor/ledger.json`이고, 원문 캐시도 같은 폴더에 있습니다.
 
 노트는 서로 이어집니다. 근거 노트는 인용한 논문 노트, 원고 노트, 개념 노트로 링크되고(속성 `cited`·`manuscript`·`concepts`, 태그 `topic/…`), 논문 노트는 그 논문이 근거로 쓰인 모든 문장과 원문 인용문·쪽, Zotero 링크를 모읍니다. 원고 노트는 근거를 찾은 문장을 장·문단·문장 순서로 보여 줍니다. 그래프뷰 색 그룹(노트 종류별)도 처음 한 번 정해 둡니다. 모두 기록에서 다시 만들기 때문에 `sa_relink`로 언제든 새로 만들 수 있고, 메모 구분선 아래에 쓴 내용은 남습니다.
 
@@ -179,11 +177,11 @@ pip install ocrmypdf
 | `study_sentence` | 이해가 안 되는 문장의 개념을 공부할 읽기 순서를 만든다(공부 1회) |
 | `scan_manuscript` | 원고에서 인용이 필요한 문장을 골라 하나씩 근거를 찾는다 |
 
-**스킬** ([skills/](skills/)): 실제로 쓰면서 다듬은 전체 절차입니다. 지킬 원칙, 도구 순서, 끝맺음 메시지 형식, 일지 한 줄 형식이 들어 있습니다.
+**스킬** ([skills/](skills/)): 실제로 쓰면서 다듬은 전체 절차입니다. 지킬 원칙, 도구 순서, 끝맺음 메시지 형식이 들어 있습니다.
 
 | 스킬 | 하는 일 |
 |---|---|
-| [sourceanchor-study](skills/sourceanchor-study/SKILL.md) | 개념 공부 1회: 후보 → 고른 문헌만 저장 → 핵심 구절·하이라이트 → 공부 노트·한 장 요약 → 일지 |
+| [sourceanchor-study](skills/sourceanchor-study/SKILL.md) | 개념 공부 1회: 후보 → 고른 문헌만 저장 → 핵심 구절·하이라이트 → 공부 노트·한 장 요약 → 1회 기록 |
 | [sourceanchor-cite](skills/sourceanchor-cite/SKILL.md) | 집필 1회: 검색 → 구절 판정 → 고른 문헌 저장 → 근거 노트 → 원고 반영 |
 
 Claude Code에서는 폴더를 `~/.claude/skills/` 아래에 복사하면 됩니다. Claude 앱에서는 폴더를 zip으로 묶어 스킬로 올립니다.

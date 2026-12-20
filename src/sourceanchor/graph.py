@@ -30,7 +30,6 @@ GRAPH_GROUPS = [
     ("path:Manuscripts", 0xE74C3C),
     ("path:Concepts", 0x2ECC71),
     ("path:Study", 0x9B59B6),
-    ("path:Weekly", 0x95A5A6),
 ]
 
 

@@ -165,7 +165,7 @@ def cache_path(cfg: Config) -> Path:
 
 
 def report_short(report: list[tuple]) -> str:
-    """일지용: 'OpenAlex 20건 · Semantic Scholar 6건 (Semantic Scholar 일부 건너뜀)'"""
+    """검색 기록용 요약: 'OpenAlex 20건 · Semantic Scholar 6건 (Semantic Scholar 일부 건너뜀)'"""
     ok = [f"{n} {c}건" for n, c, e in report if not e or c]
     skipped = [n + (" 일부" if c else "") for n, c, e in report if e]
     return " · ".join(ok) + (f" ({', '.join(skipped)} 건너뜀)" if skipped else "")

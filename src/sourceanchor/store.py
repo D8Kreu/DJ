@@ -98,10 +98,6 @@ class Ledger:
             raise KeyError(f"작업 '{job_id}'이 없습니다. 최근 작업: {recent}")
         return j
 
-    def in_week(self, monday: dt.date) -> list[dict]:
-        end = monday + dt.timedelta(days=7)
-        return sorted([j for j in self.jobs.values() if monday <= dt.date.fromisoformat(j["date"]) < end], key=lambda j: j["id"])
-
 
 # ---------- 표기 ----------
 def cite_short(p: dict) -> str:
@@ -155,93 +151,6 @@ def missing_stages(cfg: Config, job: dict) -> list[str]:
         elif any(a.get("ok") is False for a in st["artifacts"]):
             miss.append(f"{cfg.stage_label(sid)}: 확인되지 않은 산출물")
     return miss
-
-
-SOURCE_KO = {"zotero": "Zotero", "s2": "Semantic Scholar", "s2_snippet": "Semantic Scholar", "openalex": "OpenAlex"}
-
-
-def _short(s: str, n: int = 50) -> str:
-    s = " ".join(str(s).split())
-    return s if len(s) <= n else s[: n - 1].rstrip() + "…"
-
-
-def _sources(job: dict) -> list[str]:
-    """후보를 낸 출처(검색 순서대로). 외부 MCP 출처는 그 이름 그대로."""
-    out: list[str] = []
-    for c in job.get("candidates", {}).values():
-        for k in (c.get("hits") or {}):
-            name = SOURCE_KO.get(k, k)
-            if name not in out:
-                out.append(name)
-    order = ["Zotero", "Semantic Scholar", "OpenAlex"]
-    return sorted(out, key=lambda x: order.index(x) if x in order else len(order))
-
-
-def stage_phrase(cfg: Config, job: dict, sid: str) -> str:
-    """일지용 '단계: 산출물' 구절. 사람이 읽기 쉽게 단계마다 무엇이 나왔는지만 적는다."""
-    st = job["stages"].get(sid)
-    label = cfg.stage_label(sid)
-    if not st:
-        return f"({label} 없음)"
-    cands = job.get("candidates", {})
-    ok_arts = [a for a in st["artifacts"] if a.get("ok") is not False]
-    if sid == "search":
-        if job["mode"] == "learn":
-            cs = job.get("concepts", [])
-            layered = sum(1 for k in cands if k.startswith("C"))  # 층별 후보(C…)만. 목록 밖에서 더 찾은 문헌(X…)은 따로
-            extra = len(cands) - layered
-            return (f"{label}: OpenAlex 층별 검색(개념 {len(cs)}개: {'·'.join(cs)}) → 후보 {layered}편"
-                    + (f" + 추가로 찾은 문헌 {extra}편" if extra else ""))
-        full = sum(1 for c in cands.values() if c.get("level") == "fulltext")
-        src = "·".join(_sources(job)) or "검색"
-        return f"{label}: {src} → 후보 {len(cands)}편 원문 확인(전문 {full}편)"
-    if sid == "collect":
-        names = [a.get("label") or a["ref"] for a in ok_arts]
-        shown = ", ".join(names[:3]) + (f" 외 {len(names) - 3}편" if len(names) > 3 else "")
-        if not names:
-            return f"{label}: (확인된 문헌 없음)"
-        new = sum(1 for a in ok_arts if a.get("new"))
-        old = sum(1 for a in ok_arts if a.get("new") is False)
-        if new and old:
-            count = f"신규 {new}편 · 기존 {old}편 확인"
-        elif old:
-            count = f"기존 {old}편 확인"
-        elif new:
-            count = f"신규 {new}편"
-        else:
-            count = f"{len(names)}편"
-        return f"{label}: {shown} ({count})"
-    if sid == "note":
-        notes = [a for a in ok_arts if a["kind"] == "note"]
-        first = f"「{Path(notes[0]['ref']).stem}」" if notes else ""
-        if job["mode"] == "find":
-            c = verdict_counts(job)
-            bits = [f"뒷받침 {c.get('supports', 0)}"] + [f"{ko} {c[v]}" for v, ko in (("partial", "일부"), ("contradicts", "반박")) if c.get(v)]
-            return f"{label}: 근거 노트 {first}(판정 {len(job.get('judgments', {}))}편: {'·'.join(bits)})"
-        extra = f" 외 개념 노트 {len(notes) - 1}개" if len(notes) > 1 else ""
-        marks = job.get("marks") or {}
-        hl = sum(1 for m in marks.values() if m.get("highlights"))
-        mk = (f" · 핵심 구절 {len(marks)}개" + (f"(Zotero 하이라이트 {hl}개)" if hl else "")) if marks else ""
-        return f"{label}: 읽기 순서 {len(job.get('path', []))}편{mk} · 작업 노트 {first}{extra}"
-    if sid == "output":
-        # 일지에는 원고에 넣은 문장을 줄이지 않고 그대로 적는다
-        text = " ".join((job.get("result") or next((a["ref"] for a in st["artifacts"] if a["kind"] == "text"), "")).split())
-        files = [a.get("label") for a in st["artifacts"] if a["kind"] == "file" and a.get("ok")]
-        where = " ".join(x for x in (job.get("manuscript", ""), job.get("target", "")) if x)
-        if job["mode"] == "find":
-            return f"{label}: {where + '에 ' if where else '원고에 '}\"{text}\" 반영" + (f" ({', '.join(files)})" if files else "")
-        img = (job.get("summary_image") or {}).get("image")
-        pic = f" · 한 장 요약 그림 「{Path(img).stem}」" if img else ""
-        if files:
-            return f"{label}: {'·'.join(f'「{Path(f).stem}」' for f in files)}{pic} · 이해한 내용 \"{text}\""
-        return f"{label}: {pic[3:] + ' · ' if pic else ''}이해한 내용 \"{text}\""
-    names = [a.get("label") or a["ref"] for a in ok_arts]
-    return f"{label}: {st['summary']}" + (f" ({', '.join(names[:3])})" if names else "")
-
-
-def log_line(cfg: Config, job: dict) -> str:
-    d = dt.date.fromisoformat(job["date"])
-    return f"{d.month}/{d.day} · " + " → ".join(stage_phrase(cfg, job, sid) for sid in cfg.stage_ids)
 
 
 def verdict_counts(job: dict) -> dict:
@@ -624,40 +533,4 @@ def write_concept_note(cfg: Config, job: dict, concept: str) -> Path:
         new = "\n".join(["---", "type: sa-concept", f"concept: {ystr(concept)}", "tags:", "  - sourceanchor/concept", "---", "", f"# {concept}", "", "%% 정의와 이해한 내용을 직접 적으세요. 아래 읽기 목록 구역은 SourceAnchor가 관리합니다. %%", "", text, ""])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(new, encoding="utf-8")
-    return path
-
-
-# ---------- 주간 ----------
-def week_summary(cfg: Config, led: Ledger, monday: dt.date) -> dict:
-    jobs = led.in_week(monday)
-    counted = [j for j in jobs if j.get("counted")]
-    return {
-        "monday": monday,
-        "jobs": jobs,
-        "counted": len(counted),
-        "recognized": min(len(counted), int(cfg.weekly_cap)),
-        "cap": int(cfg.weekly_cap),
-        "label": (cfg.course_weeks or {}).get(monday.isoformat(), ""),
-    }
-
-
-def write_weekly_note(cfg: Config, led: Ledger, monday: dt.date) -> Path:
-    s = week_summary(cfg, led, monday)
-    path = cfg.sa_path / "Weekly" / f"{monday.isoformat()} 주간 사용일지.md"
-    lines = [
-        "---", "type: sa-weekly", f"week: {monday.isoformat()}", f"jobs_counted: {s['counted']}", f"jobs_recognized: {s['recognized']}",
-        "tags:", "  - sourceanchor/weekly", "---", "",
-        f"# 주간 사용 일지 · {monday:%Y-%m-%d} ~ {monday + dt.timedelta(days=6):%m-%d}" + (f" ({s['label']})" if s["label"] else ""),
-        "",
-        f"- 끝까지 수행: **{s['counted']}회** (주당 인정 상한 {s['cap']}회 → 인정 {s['recognized']}회)",
-        f"- 미완료: {len(s['jobs']) - s['counted']}건",
-        "",
-        "| 날짜 | 모드 | 단계별 기록 | 작업 노트 | 인정 |",
-        "| --- | --- | --- | --- | --- |",
-    ]
-    for j in s["jobs"]:
-        d = dt.date.fromisoformat(j["date"])
-        note = f"[[{Path(j['note']).stem}]]" if j.get("note") else j["id"]
-        lines.append(f"| {d.month}/{d.day} | {'근거' if j['mode'] == 'find' else '공부'} | {md(log_line(cfg, j).split(' · ', 1)[1])} | {note} | {'○' if j.get('counted') else '×'} |")
-    write_note(path, "\n".join(lines))
     return path

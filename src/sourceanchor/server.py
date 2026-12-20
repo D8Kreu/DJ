@@ -268,7 +268,7 @@ def _zotero_artifacts(zot: Zotero, job: dict, citekeys: list[str]) -> tuple[list
 @mcp.tool(name="sa_status", annotations=RO_NET)
 @guarded
 def sa_status() -> str:
-    """설정과 검색 출처 연결 상태, 이번 주 사용 횟수를 보여 준다. 무언가 동작하지 않을 때 가장 먼저 부른다."""
+    """설정과 검색 출처 연결 상태, 작업 수와 1회 인정 횟수를 보여 준다. 무언가 동작하지 않을 때 가장 먼저 부른다."""
     cfg = load_config()
     lines = ["## SourceAnchor 상태", f"- 버전 {__version__} · 설정 출처: `{cfg.source}`"]
     vault_ok = bool(cfg.raw.get("vault")) and cfg.vault_path.is_dir()
@@ -306,9 +306,9 @@ def sa_status() -> str:
         lines.append(f"- 분야 프로필: ❌ {e}")
     if vault_ok:
         led = Ledger(cfg)
-        w = store.week_summary(cfg, led, store.week_monday(dt.date.today()))
+        counted = sum(1 for j in led.jobs.values() if j.get("counted"))
         open_jobs = [j["id"] for j in led.jobs.values() if j["status"] == "open"]
-        lines.append(f"- 기록: 작업 {len(led.jobs)}건 · 이번 주({w['monday']:%m/%d}~) 끝까지 수행 {w['counted']}회, 인정 {w['recognized']}/{w['cap']}회")
+        lines.append(f"- 기록: 작업 {len(led.jobs)}건 · 끝까지 수행(1회 인정) {counted}회")
         if open_jobs:
             lines.append(f"- 끝내지 않은 작업: {', '.join(open_jobs[-8:])}")
     return "\n".join(lines)
@@ -1013,7 +1013,7 @@ def sa_mark(
 
 
 # ======================================================================
-# 마무리·일지
+# 마무리
 # ======================================================================
 @mcp.tool(name="sa_summary_image", annotations=RW)
 @guarded
@@ -1061,7 +1061,7 @@ def sa_finish(
     file: Annotated[str, Field(description="원고 파일이나 공부 노트의 경로(선택). 있으면 존재를 확인한다. 공부 노트(작업 노트와 따로 만든 공부 페이지)는 작업 노트와 같은 폴더(Study/'키워드_날짜_n'/)에 '공부 노트(키워드)_날짜_n.md'로 저장한다")] = "",
     close_incomplete: Annotated[bool, Field(description="단계가 빠져도 닫는다. 닫으면 1회로 인정되지 않는다")] = False,
 ) -> str:
-    """산출 단계를 기록하고 작업을 마친다. 네 단계(검색 · Zotero 수집 · Obsidian 정리 · 산출)에 확인된 산출물이 모두 있으면 1회로 인정하고 일지용 한 줄을 돌려준다."""
+    """산출 단계를 기록하고 작업을 마친다. 네 단계(검색 · Zotero 수집 · Obsidian 정리 · 산출)에 확인된 산출물이 모두 있으면 1회로 인정한다."""
     cfg, led, _ = ctx()
     job = led.get(job_id)
     arts = [{"kind": "text", "ref": output.strip()[:200], "label": "“" + output.strip()[:40] + ("…”" if len(output.strip()) > 40 else "”"), "ok": None}]
@@ -1078,15 +1078,11 @@ def sa_finish(
         return "아직 1회로 인정할 수 없습니다. 빠진 것:\n" + "\n".join(f"- {m}" for m in miss) + "\n실제로 한 단계만 보완한 뒤 다시 sa_finish를 부르세요."
     job["status"], job["finished_at"], job["counted"] = "finished", store.now(), not miss
     store.write_job_note(cfg, job)
-    monday = store.week_monday(dt.date.fromisoformat(job["date"]))
-    wnote = store.write_weekly_note(cfg, led, monday)
     _save(cfg, led)
-    w = store.week_summary(cfg, led, monday)
     head = f"**{job['id']}** 완료 · 1회 인정." if job["counted"] else f"**{job['id']}** 닫음 · 단계가 빠져 인정되지 않습니다."
-    over = f"\n⚠️ 이번 주 상한({w['cap']}회)을 넘었습니다. 기록은 남지만 횟수로는 인정되지 않습니다." if w["counted"] > w["cap"] else ""
     tip = ("\n\n참고: 이 공부 작업에는 아직 한 장 요약 이미지가 없습니다. 공부 노트 내용으로 sa_summary_image를 부르면 노트에 들어갑니다."
            if job["mode"] == "learn" and file.strip() and not job.get("summary_image") else "")
-    return f"{head}\n\n일지용 한 줄:\n> {store.log_line(cfg, job)}\n\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]{over}{tip}"
+    return f"{head}{tip}"
 
 
 @mcp.tool(name="sa_withdraw", annotations=RW)
@@ -1106,11 +1102,8 @@ def sa_withdraw(
     job["withdrawn"] = {"at": store.now(), "reason": reason.strip(), "output": job.get("result", "")}
     job["result"] = ""
     store.write_job_note(cfg, job)
-    monday = store.week_monday(dt.date.fromisoformat(job["date"]))
-    wnote = store.write_weekly_note(cfg, led, monday)
     _save(cfg, led)
-    w = store.week_summary(cfg, led, monday)
-    return f"**{job['id']}** 산출 취소 · 1회에서 뺐습니다 ({reason.strip()}).\n이번 주 인정 {w['recognized']}/{w['cap']}회 · 주간 노트 [[{wnote.stem}]]"
+    return f"**{job['id']}** 산출 취소 · 1회에서 뺐습니다 ({reason.strip()})."
 
 
 STUDY_COLOR = "#5fb236"  # 공부 핵심 구절은 초록색(근거 찾기 인용문은 Zotero 기본 노란색)
@@ -1207,7 +1200,7 @@ def sa_highlight(
 def sa_relink(
     job_id: Annotated[str, Field(description="개념을 고칠 근거 찾기 작업 ID(선택). 비우면 연결만 다시 만든다")] = "",
     concepts: Annotated[list[str], Field(description="그 작업의 개념 1~3개. job_id와 함께 준다")] = [],
-    position: Annotated[str, Field(description="원고 노트에서 순서를 정할 위치(선택). 예: 'I장 첫째 문단 첫째 문장'. 일지에 적힌 위치(target)는 바꾸지 않는다")] = "",
+    position: Annotated[str, Field(description="원고 노트에서 순서를 정할 위치(선택). 예: 'I장 첫째 문단 첫째 문장'. 작업 기록에 적힌 위치(target)는 바꾸지 않는다")] = "",
 ) -> str:
     """기록에서 노트 사이 연결을 다시 만든다: 근거 노트 ↔ 논문 노트(Papers/) ↔ 원고 노트(Manuscripts/) ↔ 개념 노트(Concepts/).
     단계나 횟수는 바꾸지 않는다. job_id와 concepts를 주면 그 작업의 개념을 바꾼 뒤 다시 만든다."""
@@ -1219,9 +1212,6 @@ def sa_relink(
     flags = sum(_refresh_new_flags(zot, j) for j in led.jobs.values())
     if flags:
         msg.append(f"Zotero 신규·기존 표시를 바로잡은 문헌: {flags}개")
-        for j in led.jobs.values():
-            if j["status"] == "finished":
-                store.write_weekly_note(cfg, led, store.week_monday(dt.date.fromisoformat(j["date"])))
     if job_id.strip():
         job = led.get(job_id)
         if job["mode"] != "find":
@@ -1257,30 +1247,6 @@ def sa_jobs(
         done = "".join("●" if j["stages"].get(s) else "○" for s in cfg.stage_ids)
         st = "인정" if j.get("counted") else ("산출 취소" if j.get("withdrawn") else ("닫음" if j["status"] == "finished" else "진행중"))
         lines.append(f"| {j['id']} | {'근거' if j['mode'] == 'find' else '공부'} | {store.md(j['sentence'][:40])} | {done} | {st} |")
-    return "\n".join(lines)
-
-
-@mcp.tool(name="sa_weekly_log", annotations=RW)
-@guarded
-def sa_weekly_log(
-    date: Annotated[str, Field(description="그 주에 속한 날짜(YYYY-MM-DD). 비우면 이번 주")] = "",
-    export_docx: Annotated[bool, Field(description="참이면 '주간 사용 일지 서식' docx를 채워 저장")] = False,
-) -> str:
-    """한 주의 작업을 일지 표로 보여 주고 주간 노트를 갱신한다. export_docx면 수업 서식 docx를 만든다(인정된 작업만)."""
-    cfg, led, _ = ctx()
-    monday = store.week_monday(dt.date.fromisoformat(date) if date else dt.date.today())
-    w = store.week_summary(cfg, led, monday)
-    note = store.write_weekly_note(cfg, led, monday)
-    lines = [f"## 주간 사용 일지 · {monday:%Y-%m-%d} 주", f"끝까지 수행 {w['counted']}회 · 인정 {w['recognized']}/{w['cap']}회 · 노트 [[{note.stem}]]", "", "| 날짜 | 단계별 기록 | 인정 |", "| --- | --- | --- |"]
-    for j in w["jobs"]:
-        d = dt.date.fromisoformat(j["date"])
-        lines.append(f"| {d.month}/{d.day} | {store.md(store.log_line(cfg, j).split(' · ', 1)[1])} | {'○' if j.get('counted') else '× ' + '; '.join(store.missing_stages(cfg, j))} |")
-    if not w["jobs"]:
-        lines.append("| - | 이 주의 작업이 없습니다. | - |")
-    if export_docx:
-        from .weekly import export_docx as _export
-
-        lines += ["", f"docx 저장: `{_export(cfg, led, monday)}` (화면 캡쳐 1장은 직접 붙이세요)"]
     return "\n".join(lines)
 
 

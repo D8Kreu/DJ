@@ -35,21 +35,12 @@ DEFAULTS: dict = {
         {"id": "note", "label": "Obsidian 정리"},
         {"id": "output", "label": "산출"},
     ],
-    "weekly_cap": 10,
-    # 주간 일지
-    "student_name": "",
-    "course_weeks": {},
-    "log_form_docx": "",
-    "log_export_dir": "",
 }
 
 ENV_KEYS = {
     "SOURCEANCHOR_VAULT": "vault",
     "SOURCEANCHOR_DIR": "sa_dir",
     "SOURCEANCHOR_FIELD": "field",
-    "SOURCEANCHOR_STUDENT_NAME": "student_name",
-    "SOURCEANCHOR_LOG_FORM": "log_form_docx",
-    "SOURCEANCHOR_LOG_DIR": "log_export_dir",
     "SEMANTIC_SCHOLAR_API_KEY": "s2_api_key",
     "S2_API_KEY": "s2_api_key",
     "OPENALEX_API_KEY": "openalex_api_key",
